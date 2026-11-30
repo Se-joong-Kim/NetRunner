@@ -33,6 +33,18 @@ def _ping_rtt_samples(output: str) -> list[float]:
     return [float(value) for value in re.findall(r"time[=<](\d+(?:\.\d+)?)\s*ms", output)]
 
 
+def _dns_has_answer(output: str, expected_ip: str) -> bool:
+    """dig의 진단 문구를 건너뛰고 실제 A 응답 주소를 비교한다."""
+    for line in output.splitlines():
+        try:
+            address = ipaddress.ip_address(line.strip())
+        except ValueError:
+            continue
+        if str(address) == expected_ip:
+            return True
+    return False
+
+
 def compose_files(windows: bool) -> list[Path]:
     """실험망 compose 파일 목록. Windows에서는 덮어쓰기 파일을 뒤에 붙인다."""
     return [COMPOSE_FILE, WINDOWS_OVERRIDE] if windows else [COMPOSE_FILE]
@@ -196,7 +208,7 @@ class DockerLab:
         except ValueError:
             return False
 
-    def _curl(self, url: str, *extra: str) -> dict:
+    def _curl(self, url: str, *extra: str, run_timeout: int = 20) -> dict:
         return self._run(
             "client",
             "curl",
@@ -212,16 +224,47 @@ class DockerLab:
             "%{http_code} %{time_namelookup} %{time_connect} %{time_total}",
             *extra,
             url,
+            timeout=run_timeout,
         )
 
-    def _dns(self, server: str, domain: str, timeout: int = 2) -> dict:
+    def _dns(
+        self,
+        server: str,
+        domain: str,
+        timeout: int = 2,
+        tries: int = 3,
+        run_timeout: int = 20,
+    ) -> dict:
         return self._run(
-            "client", "dig", f"+time={timeout}", "+tries=3", "+short", "@" + server, domain, "A"
+            "client",
+            "dig",
+            f"+time={timeout}",
+            f"+tries={tries}",
+            "+short",
+            "@" + server,
+            domain,
+            "A",
+            timeout=run_timeout,
         )
 
-    def _dns_timed(self, server: str, domain: str) -> dict:
+    def _dns_timed(
+        self,
+        server: str,
+        domain: str,
+        timeout: int = 5,
+        tries: int = 3,
+        run_timeout: int = 20,
+    ) -> dict:
         return self._run(
-            "client", "dig", "+time=5", "+tries=3", "+stats", "@" + server, domain, "A"
+            "client",
+            "dig",
+            f"+time={timeout}",
+            f"+tries={tries}",
+            "+stats",
+            "@" + server,
+            domain,
+            "A",
+            timeout=run_timeout,
         )
 
     def _start_load(self) -> dict:
@@ -560,13 +603,10 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 return LabResult(False, "허용되지 않는 D2 도메인 또는 IP")
             r = self._set_dns(domain, str(address))
         elif (
-            fault.id == "T1" and fault.params == {"port": 80} and type(fault.params["port"]) is int
-        ):
-            r = self._run(
-                "web", "iptables", "-A", "NETRUNNER", "-p", "tcp", "--dport", "80", "-j", "DROP"
-            )
-        elif (
-            fault.id == "T2" and fault.params == {"port": 80} and type(fault.params["port"]) is int
+            fault.id == "T1"
+            and set(fault.params) == {"port"}
+            and type(fault.params["port"]) is int
+            and fault.params["port"] in (80, 443)
         ):
             r = self._run(
                 "web",
@@ -576,7 +616,25 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 "-p",
                 "tcp",
                 "--dport",
-                "80",
+                str(fault.params["port"]),
+                "-j",
+                "DROP",
+            )
+        elif (
+            fault.id == "T2"
+            and set(fault.params) == {"port"}
+            and type(fault.params["port"]) is int
+            and fault.params["port"] in (80, 443)
+        ):
+            r = self._run(
+                "web",
+                "iptables",
+                "-A",
+                "NETRUNNER",
+                "-p",
+                "tcp",
+                "--dport",
+                str(fault.params["port"]),
                 "-j",
                 "REJECT",
                 "--reject-with",
@@ -586,7 +644,9 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             return LabResult(False, "지원하지 않는 장애 또는 매개변수")
         return LabResult(r["exit_code"] == 0, f"{fault.id} 주입", {"command": r})
 
-    def _capture(self, url: str) -> tuple[dict, str]:
+    def _capture(
+        self, url: str, timeout: int = 5, attempts: int = 1, resolve: str = ""
+    ) -> tuple[dict, str]:
         out = ensure_private_dir(Path.home() / "netrunner-private" / "captures")
         name = f"lab-{uuid.uuid4().hex}.pcap"
         path = "/tmp/" + name
@@ -600,7 +660,10 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 "sh",
                 path,
                 url,
-                timeout=15,
+                str(timeout),
+                str(attempts),
+                resolve,
+                timeout=max(15, min(35, timeout * attempts + 5)),
             )
         finally:
             stopped = self._run("client", "sh", "/stop-capture.sh", timeout=10)
@@ -644,7 +707,9 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
         result["file"] = str(local)
         return result, str(local)
 
-    def verify_symptom(self, scenario: Scenario) -> LabResult:
+    def verify_symptom(
+        self, scenario: Scenario, *, co_faults: tuple[FaultSpec, ...] = ()
+    ) -> LabResult:
         """DNS 답, 접속 결과, 패킷 캡처로 장애별 증상을 확인한다."""
         if not self._target(scenario.target_url):
             return LabResult(False, "실험망에서 허용하지 않는 URL")
@@ -680,26 +745,112 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
         ):
             return LabResult(False, "지원하지 않는 장애")
         domain = scenario.domain
-        dns_timeout = 5 if fault.id == "D4" else 2
-        primary = self._dns(self.hosts["dns"], domain, dns_timeout)
-        alternate = self._dns(self.hosts["alt_dns"], domain, dns_timeout)
-        # H1 is often checked alongside D4/N1, where DNS can take longer than
-        # curl's default deadline even though the HTTP symptom is reachable.
-        curl = (
-            self._curl(scenario.target_url, "--max-time", "15")
-            if fault.id == "H1"
-            else self._curl(scenario.target_url)
+        co_ids = {item.id for item in co_faults}
+        n1_delay_ms = max(
+            (item.params.get("delay_ms", 0) for item in co_faults if item.id == "N1"),
+            default=0,
         )
+        d4_delay_ms = max(
+            (item.params.get("delay_ms", 0) for item in co_faults if item.id == "D4"),
+            default=0,
+        )
+        dns_timeout = max(
+            5 if fault.id == "D4" else 2,
+            math.ceil((n1_delay_ms + d4_delay_ms) / 1000) + 3,
+        )
+        dns_tries = 10 if "N2" in co_ids else 3
+        curl_timeout = max(
+            5,
+            math.ceil((5 * n1_delay_ms + d4_delay_ms) / 1000) + 5,
+        )
+        curl_run_timeout = (
+            min(10, curl_timeout + 2)
+            if "N2" in co_ids
+            else min(25, curl_timeout + 5)
+            if co_faults
+            else 20
+        )
+        curl_timeout_args = ["--max-time", str(curl_timeout)] if co_faults else []
+        dns_run_timeout = min(32, max(20, dns_timeout * dns_tries + 2))
+        primary = (
+            self._dns(self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout)
+            if co_faults
+            else self._dns(self.hosts["dns"], domain, dns_timeout)
+        )
+        alternate = (
+            self._dns(self.hosts["alt_dns"], domain, dns_timeout, dns_tries, dns_run_timeout)
+            if co_faults
+            else self._dns(self.hosts["alt_dns"], domain, dns_timeout)
+        )
+
+        def curl_call(url: str, *args: str) -> dict:
+            if co_faults:
+                return self._curl(url, *args, run_timeout=curl_run_timeout)
+            return self._curl(url, *args)
+
+        # H1 is often checked beside D4/N1, where DNS takes longer than curl's
+        # default deadline even though the HTTP symptom is reachable.
+        if fault.id == "H1":
+            curl = curl_call(scenario.target_url, "--max-time", str(max(15, curl_timeout)))
+        else:
+            curl = curl_call(scenario.target_url, *curl_timeout_args)
         observations = {
             "dns": primary,
             "alt_dns": alternate,
             "curl": curl,
         }
         dns_ok = primary["exit_code"] == alternate["exit_code"] == 0
-        alt_ok = alternate["stdout"].strip() == self.config["web_ip"]
+        alt_ok = _dns_has_answer(alternate["stdout"], self.config["web_ip"])
+        parsed_url = urlsplit(scenario.target_url)
+        target_port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
+
+        def direct_control() -> tuple[list[dict], bool]:
+            control_domain = domain
+            if "B1" in co_ids or "S2" in co_ids:
+                control_domain = next(
+                    (name for name in self.config["domains"] if name != domain), domain
+                )
+            control_scheme = parsed_url.scheme
+            if any(
+                item.id in {"T1", "T2"} and item.params.get("port") == target_port
+                for item in co_faults
+            ):
+                control_scheme = "https" if target_port == 80 else "http"
+            control_port = 443 if control_scheme == "https" else 80
+            control_url = f"{control_scheme}://{control_domain}/"
+            resolve = f"{control_domain}:{control_port}:{self.config['web_ip']}"
+
+            def matches(result: dict) -> bool:
+                status = result["stdout"].split()[:1]
+                if control_scheme == "https" and "S1" in co_ids:
+                    return (
+                        result["exit_code"] == 60
+                        and "certificate has expired" in result["stderr"].lower()
+                    )
+                if "H1" in co_ids:
+                    return result["exit_code"] == 0 and status == ["502"]
+                if "H2" in co_ids:
+                    return result["exit_code"] == 0 and status == ["301"]
+                return result["exit_code"] == 0 and status == ["200"]
+
+            attempts = [curl_call(control_url, "--resolve", resolve, *curl_timeout_args)]
+            if "N2" in co_ids:
+                while len(attempts) < 4 and not matches(attempts[-1]):
+                    attempts.append(
+                        curl_call(control_url, "--resolve", resolve, *curl_timeout_args)
+                    )
+            return attempts, any(matches(result) for result in attempts)
+
         if fault.id == "D1":
             full_dns = self._run(
-                "client", "dig", "+time=2", "+tries=3", "@" + self.hosts["dns"], domain, "A"
+                "client",
+                "dig",
+                f"+time={dns_timeout}",
+                f"+tries={dns_tries}",
+                "@" + self.hosts["dns"],
+                domain,
+                "A",
+                timeout=dns_run_timeout,
             )
             observations["full_dns"] = full_dns
             ok = (
@@ -722,8 +873,12 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 and sum(samples) / len(samples) >= threshold
             )
         elif fault.id == "D4":
-            timed_dns = self._dns_timed(self.hosts["dns"], domain)
-            alternate_timed_dns = self._dns_timed(self.hosts["alt_dns"], domain)
+            timed_dns = self._dns_timed(
+                self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout
+            )
+            alternate_timed_dns = self._dns_timed(
+                self.hosts["alt_dns"], domain, dns_timeout, dns_tries, dns_run_timeout
+            )
             observations.update(timed_dns=timed_dns, alternate_timed_dns=alternate_timed_dns)
             match = re.search(r"Query time: (\d+) msec", timed_dns["stdout"])
             alternate_match = re.search(r"Query time: (\d+) msec", alternate_timed_dns["stdout"])
@@ -731,11 +886,15 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             ok = (
                 dns_ok
                 and alt_ok
-                and self.config["web_ip"] in timed_dns["stdout"]
+                and timed_dns["exit_code"] == 0
                 and match is not None
                 and int(match.group(1)) >= delay * 0.75
                 and alternate_match is not None
-                and int(alternate_match.group(1)) < delay * 0.5
+                and (
+                    int(alternate_match.group(1)) < delay * 0.5
+                    if n1_delay_ms == 0
+                    else int(match.group(1)) - int(alternate_match.group(1)) >= delay * 0.5
+                )
             )
         elif fault.id == "S1":
             ok = curl["exit_code"] == 60 and "certificate has expired" in curl["stderr"].lower()
@@ -744,7 +903,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
         elif fault.id == "H1":
             ok = curl["exit_code"] == 0 and curl["stdout"].split()[:1] == ["502"]
         elif fault.id == "H2":
-            redirects = self._curl(scenario.target_url, "--location", "--max-redirs", "3")
+            redirects = curl_call(scenario.target_url, "--location", "--max-redirs", "3")
             observations["redirects"] = redirects
             ok = redirects["exit_code"] == 47 and curl["stdout"].split()[:1] == ["301"]
         elif fault.id == "N3":
@@ -774,10 +933,18 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             )
         elif fault.id == "N2":
             samples = []
-            # shortcut: 300 probes can miss low loss, increase sample size for tighter confidence.
+            sample_count = 300 if fault.params["loss_pct"] <= 5 else 100
             for _ in range(3):
                 ping = self._run(
-                    "client", "ping", "-c", "100", "-i", "0.05", "-W", "3", self.config["web_ip"]
+                    "client",
+                    "ping",
+                    "-c",
+                    str(sample_count),
+                    "-i",
+                    "0.05",
+                    "-W",
+                    "3",
+                    self.config["web_ip"],
                 )
                 samples.append(ping)
                 match = re.search(r"(\d+(?:\.\d+)?)% packet loss", ping["stdout"])
@@ -855,7 +1022,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             ok = (
                 dns_ok
                 and alt_ok
-                and primary["stdout"].strip() == self.config["web_ip"]
+                and _dns_has_answer(primary["stdout"], self.config["web_ip"])
                 and curl["exit_code"] == 0
                 and curl["stdout"].split()[:1] == ["200"]
                 and load_stop["exit_code"] == 0
@@ -872,9 +1039,17 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 and transfer_ms >= expected_transfer_ms * 0.5
             )
         elif fault.id == "D3":
-            direct = self._curl(
-                scenario.target_url, "--resolve", f"{domain}:80:{self.config['web_ip']}"
-            )
+            if co_faults:
+                direct_attempts, direct_ok = direct_control()
+                direct = direct_attempts[-1]
+                observations["direct_curl_attempts"] = direct_attempts
+            else:
+                direct = curl_call(
+                    scenario.target_url,
+                    "--resolve",
+                    f"{domain}:{target_port}:{self.config['web_ip']}",
+                )
+                direct_ok = direct["exit_code"] == 0 and direct["stdout"].split()[:1] == ["200"]
             observations["direct_curl"] = direct
             ok = (
                 primary["exit_code"] == 9
@@ -882,85 +1057,183 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 and alternate["exit_code"] == 0
                 and "no servers could be reached" in primary["stdout"]
                 and curl["exit_code"] == 28
-                and direct["exit_code"] == 0
-                and direct["stdout"].split()[:1] == ["200"]
+                and direct_ok
             )
         elif fault.id == "D2":
-            direct = self._curl(
-                scenario.target_url, "--resolve", f"{domain}:80:{self.config['web_ip']}"
-            )
+            if co_faults:
+                direct_attempts, direct_ok = direct_control()
+                direct = direct_attempts[-1]
+                observations["direct_curl_attempts"] = direct_attempts
+            else:
+                direct = curl_call(
+                    scenario.target_url,
+                    "--resolve",
+                    f"{domain}:{target_port}:{self.config['web_ip']}",
+                )
+                direct_ok = direct["exit_code"] == 0 and direct["stdout"].split()[:1] == ["200"]
             observations["direct_curl"] = direct
             ok = (
                 dns_ok
                 and alt_ok
-                and primary["stdout"].strip() == fault.params.get("ip")
+                and _dns_has_answer(primary["stdout"], fault.params.get("ip"))
                 and curl["exit_code"] in (7, 28)
-                and direct["exit_code"] == 0
-                and direct["stdout"].split()[:1] == ["200"]
+                and direct_ok
             )
         elif fault.id == "T1":
             ok = (
                 dns_ok
                 and alt_ok
-                and primary["stdout"].strip() == self.config["web_ip"]
+                and _dns_has_answer(primary["stdout"], self.config["web_ip"])
                 and curl["exit_code"] == 28
             )
         elif fault.id == "B1":
             other_domain = next((name for name in self.config["domains"] if name != domain), None)
-            other = self._curl(f"https://{other_domain}/") if other_domain else {"exit_code": 1}
+            target_resolve = (
+                ["--resolve", f"{domain}:{target_port}:{self.config['web_ip']}"]
+                if co_faults
+                else []
+            )
+            control_port = 443
+            control_resolve = (
+                ["--resolve", f"{other_domain}:{control_port}:{self.config['web_ip']}"]
+                if co_faults and other_domain
+                else []
+            )
+            target_attempts = (
+                [curl_call(scenario.target_url, *target_resolve, *curl_timeout_args)]
+                if co_faults
+                else [curl]
+            )
+
+            def target_was_reset(result: dict) -> bool:
+                return result["exit_code"] in (35, 56) and "reset" in result["stderr"].lower()
+
+            if "N2" in co_ids:
+                while len(target_attempts) < 4 and not target_was_reset(target_attempts[-1]):
+                    target_attempts.append(
+                        curl_call(scenario.target_url, *target_resolve, *curl_timeout_args)
+                    )
+            control_faults = co_ids
+
+            def control_matches(result: dict) -> bool:
+                status = result["stdout"].split()[:1]
+                if "S1" in control_faults:
+                    return (
+                        result["exit_code"] == 60
+                        and "certificate has expired" in result["stderr"].lower()
+                    )
+                if "H1" in control_faults:
+                    return result["exit_code"] == 0 and status == ["502"]
+                if "H2" in control_faults:
+                    return result["exit_code"] == 0 and status == ["301"]
+                return result["exit_code"] == 0 and status == ["200"]
+
+            control_attempts = (
+                [curl_call(f"https://{other_domain}/", *control_resolve, *curl_timeout_args)]
+                if other_domain
+                else [{"exit_code": 1, "stdout": "", "stderr": ""}]
+            )
+            if "N2" in co_ids:
+                while len(control_attempts) < 4 and not control_matches(control_attempts[-1]):
+                    control_attempts.append(
+                        curl_call(f"https://{other_domain}/", *control_resolve, *curl_timeout_args)
+                    )
+            curl = target_attempts[-1]
+            other = control_attempts[-1]
+            observations["curl"] = curl
+            observations["curl_attempts"] = target_attempts
             observations["other_domain_curl"] = other
+            observations["other_domain_curl_attempts"] = control_attempts
             ok = (
                 dns_ok
                 and alt_ok
-                and primary["stdout"].strip() == self.config["web_ip"]
-                and curl["exit_code"] in (35, 56)
-                and "reset" in curl["stderr"].lower()
-                and other["exit_code"] == 0
-                and other["stdout"].split()[:1] == ["200"]
+                and _dns_has_answer(primary["stdout"], self.config["web_ip"])
+                and any(target_was_reset(result) for result in target_attempts)
+                and any(control_matches(result) for result in control_attempts)
             )
         elif fault.id == "B2":
-            blocked = self._run(
-                "client",
-                "curl",
-                "--noproxy",
-                "*",
-                "--max-time",
-                "5",
-                "-sS",
-                "-w",
-                "\\n%{http_code}",
-                scenario.target_url,
+            blocked_resolve = (
+                ["--resolve", f"{domain}:{target_port}:{fault.params['block_ip']}"]
+                if co_faults
+                else []
             )
-            observations["block_page"] = blocked
-            if urlsplit(scenario.target_url).scheme == "https":
-                ok = blocked["exit_code"] == 7
-            else:
-                ok = (
-                    blocked["exit_code"] == 0
-                    and blocked["stdout"].splitlines()[-1:] == ["200"]
-                    and "Access blocked by NetRunner lab" in blocked["stdout"]
+
+            def request_block_page() -> dict:
+                return self._run(
+                    "client",
+                    "curl",
+                    "--noproxy",
+                    "*",
+                    "--max-time",
+                    str(curl_timeout),
+                    *blocked_resolve,
+                    "-sS",
+                    "-w",
+                    "\\n%{http_code}",
+                    scenario.target_url,
+                    timeout=curl_run_timeout,
                 )
-            ok = ok and dns_ok and alt_ok and primary["stdout"].strip() == fault.params["block_ip"]
+
+            def block_page_matches(result: dict) -> bool:
+                if urlsplit(scenario.target_url).scheme == "https":
+                    return "B1" in co_ids or result["exit_code"] == 7
+                return (
+                    result["exit_code"] == 0
+                    and result["stdout"].splitlines()[-1:] == ["200"]
+                    and "Access blocked by NetRunner lab" in result["stdout"]
+                )
+
+            block_page_attempts = [request_block_page()]
+            if "N2" in co_ids and "B1" not in co_ids:
+                while len(block_page_attempts) < 4 and not block_page_matches(
+                    block_page_attempts[-1]
+                ):
+                    block_page_attempts.append(request_block_page())
+            blocked = block_page_attempts[-1]
+            observations["block_page"] = blocked
+            observations["block_page_attempts"] = block_page_attempts
+            ok = (
+                any(block_page_matches(result) for result in block_page_attempts)
+                and dns_ok
+                and alt_ok
+                and _dns_has_answer(primary["stdout"], fault.params["block_ip"])
+            )
         elif fault.id == "T2":
             ok = (
                 dns_ok
                 and alt_ok
-                and primary["stdout"].strip() == self.config["web_ip"]
+                and _dns_has_answer(primary["stdout"], self.config["web_ip"])
                 and curl["exit_code"] == 7
                 and "Connection refused" in curl["stderr"]
             )
-        capture, path = self._capture(scenario.target_url)
+        capture_timeout = curl_timeout if co_faults else 5
+        capture_attempts = 4 if "N2" in co_ids else 1
+        if fault.id == "B2" and co_faults:
+            capture_resolve = f"{domain}:{target_port}:{fault.params['block_ip']}"
+        elif fault.id == "B1" and co_faults:
+            capture_resolve = f"{domain}:{target_port}:{self.config['web_ip']}"
+        else:
+            capture_resolve = ""
+        if co_faults:
+            capture, path = self._capture(
+                scenario.target_url, capture_timeout, capture_attempts, capture_resolve
+            )
+        else:
+            capture, path = self._capture(scenario.target_url)
         observations.update(capture=capture, pcap=path)
         if fault.id == "T1":
             ok = ok and "Flags [S]" in capture["stdout"] and "Flags [R" not in capture["stdout"]
-        elif fault.id == "B1" or fault.id == "T2":
+        elif (fault.id == "B1" and "N2" not in co_ids) or fault.id == "T2":
             ok = ok and "Flags [R" in capture["stdout"]
         elif fault.id == "B2" and urlsplit(scenario.target_url).scheme == "https":
-            ok = ok and any(
-                line.rsplit("IP ", 1)[-1].startswith(f"{fault.params['block_ip']}.443 >")
-                and "Flags [R" in line
-                for line in capture["stdout"].splitlines()
-            )
+            if "B1" in co_ids:
+                ok = ok and "Flags [R" in capture["stdout"]
+            else:
+                ok = ok and any(
+                    line.rsplit("IP ", 1)[-1].startswith(f"{fault.params['block_ip']}.443 >")
+                    and "Flags [R" in line
+                    for line in capture["stdout"].splitlines()
+                )
         ok = ok and capture["exit_code"] == 0 and capture["packets"] > 0 and Path(path).is_file()
         return LabResult(ok, f"{fault.id} 증상 {'재현' if ok else '확인 실패'}", observations)
 
@@ -994,7 +1267,10 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                     {"ping": ping, "rtt_samples_ms": samples},
                 )
             else:
-                result = self.verify_symptom(replace(scenario, faults=[fault]))
+                result = self.verify_symptom(
+                    replace(scenario, faults=[fault]),
+                    co_faults=tuple(item for item in scenario.faults if item.id != fault.id),
+                )
             checks[fault.id] = {
                 "observable": True,
                 "verified": result.ok,

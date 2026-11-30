@@ -227,8 +227,6 @@ def validate(scenario: Scenario, lab: LabInfo) -> ValidationResult:
         r.errors.append("faults: N1+N2는 클라이언트 root qdisc 충돌로 함께 주입할 수 없음")
     if id_set.intersection({"D1", "D2", "D3"}) and "D4" in id_set:
         r.errors.append("faults: D1/D2/D3+D4는 DNS 응답 조건이 충돌해 함께 주입할 수 없음")
-    if len(ids) > 1 and id_set.intersection({"B1", "B2"}):
-        r.errors.append("faults: B1/B2를 포함한 복수 장애는 지원하지 않음")
     path_faults = {"N1", "N2", "N3", "N4"}
     if id_set.intersection({"N3", "N4"}) and id_set - path_faults:
         r.errors.append("faults: N3/N4와 비경로 장애 조합은 지원하지 않음")
