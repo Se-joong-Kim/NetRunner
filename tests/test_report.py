@@ -6,6 +6,9 @@ from netrunner import __main__ as cli
 from netrunner.contracts import Diagnosis, Status
 from netrunner.report import (
     false_positive_rows,
+    fault_rows,
+    fault_tallies,
+    macro_cause_acc,
     misdiagnosis_rows,
     misdiagnosis_section,
     repeat_rows,
@@ -171,3 +174,18 @@ def test_run_report_page_has_misdiagnosis_table_and_repeat_chart(monkeypatch, tm
     (page,) = tmp_path.glob("report-*.html")
     text = page.read_text(encoding="utf-8")
     assert "오진 유형" in text and "<svg" in text
+
+
+def test_macro_accuracy_gives_each_fault_kind_equal_weight():
+    """N1이 많아도 종류 평균은 종류마다 같은 몫을 준다."""
+    n1, d1 = ("N1", "지연"), ("D1", "DNS")
+    rs = [_rec("A", f"s{i}", [(n1, "correct"), (d1, "missed")]) for i in range(3)]
+    rs.append(_rec("A", "s3", [(n1, "correct"), (d1, "correct")]))
+    assert fault_tallies(rs) == {"N1": [4, 4], "D1": [1, 4]}
+    assert macro_cause_acc(fault_tallies(rs)) == "62% (2종)"  # micro는 5/8
+
+
+def test_fault_tallies_skip_masked_faults():
+    rs = [_rec("A", "s", [(("N1", "지연"), "correct"), (("H2", "순환"), "masked")])]
+    assert fault_tallies(rs) == {"N1": [1, 1]}
+    assert fault_rows(rs)[0]["cause_acc"].startswith("1/1")

@@ -106,6 +106,50 @@ def format_breaker_summary(s: dict) -> str:
     return "\n".join(lines)
 
 
+def fault_tallies(rs: list[dict]) -> dict[str, list[int]]:
+    """장애 종류별 [원인을 맞힌 수, 분모]. 정확도 분모와 같은 기준이다.
+
+    관측 불가(masked) 장애는 빼고, 진단 실패 라운드의 관측 가능한
+    장애는 틀린 것으로 센다.
+    """
+    tally: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for r in rs:
+        if r["status"] == Status.SCORED:
+            for f in r["score"]["faults"]:
+                if f["verdict"] != "masked":
+                    tally[f["id"]][0] += f["verdict"] == "correct"
+                    tally[f["id"]][1] += 1
+        elif diagnosis_failed(r):
+            for fid, seen in _failed_faults(r):
+                if seen:
+                    tally[fid][1] += 1
+    return dict(tally)
+
+
+def macro_cause_acc(tally: dict[str, list[int]]) -> str:
+    """장애 종류별 정확도의 단순 평균. 종류마다 같은 몫을 준다."""
+    accs = [c / n for c, n in tally.values() if n]
+    if not accs:
+        return "-"
+    return f"{100 * sum(accs) / len(accs):.0f}% ({len(accs)}종)"
+
+
+def fault_rows(records: list[dict]) -> list[dict]:
+    """모델·방식·세트·장애 종류별 원인 정확도."""
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in records:
+        if r["status"] not in (Status.REJECTED, Status.PROPOSAL_FAILED):
+            groups[(r["model"], r["method"], r["origin"])].append(r)
+    rows = []
+    for (model, method, origin), rs in sorted(groups.items()):
+        for fid, (c, n) in sorted(fault_tallies(rs).items()):
+            rows.append(
+                {"model": model, "method": method, "origin": origin, "fault": fid,
+                 "cause_acc": ratio(c, n)}
+            )  # fmt: skip
+    return rows
+
+
 def summarize(records: list[dict]) -> list[dict]:
     """모델·방식·세트별 지표.
 
@@ -136,6 +180,7 @@ def summarize(records: list[dict]) -> list[dict]:
                 "rounds": ratio(len(sc), len(rs)),
                 "stage_acc": ratio(sum(s["stage_correct"] for s in sc), faults),
                 "cause_acc": ratio(sum(s["cause_correct"] for s in sc), faults),
+                "macro_acc": macro_cause_acc(fault_tallies(rs)),
                 "diag_failed": len(failed),
                 "false_pos": sum(len(s["false_positives"]) for s in sc),
                 "evidence": ratio(
@@ -235,6 +280,7 @@ COLUMNS = [
     ("rounds", "유효 라운드"),
     ("stage_acc", "단계 정확도"),
     ("cause_acc", "원인 정확도"),
+    ("macro_acc", "종류 평균 정확도"),
     ("diag_failed", "진단 실패"),
     ("false_pos", "오탐"),
     ("evidence", "근거 유효율"),
@@ -488,6 +534,23 @@ def _repeat_chart(rows: list[dict], metric: str, title: str) -> str:
     )
 
 
+def fault_section(records: list[dict]) -> str:
+    """장애 종류별 원인 정확도 표(방식이 열, 종류가 행)."""
+    rows = fault_rows(records)
+    if not rows:
+        return ""
+    cols = sorted({(r["model"], r["method"], r["origin"]) for r in rows})
+    faults = sorted({r["fault"] for r in rows})
+    cell = {(r["model"], r["method"], r["origin"], r["fault"]): r["cause_acc"] for r in rows}
+    body = [[f] + [cell.get((*c, f), "-") for c in cols] for f in faults]
+    head = ["장애"] + [" / ".join(c) for c in cols]
+    return (
+        "<h2 class='sec'>장애 종류별 원인 정확도</h2>"
+        "<p class='muted'>분모는 관측 가능한 장애 수. 종류 평균은 종류마다 같은 몫을 준다.</p>"
+        + _html_table(head, body)
+    )
+
+
 def repeat_section(records: list[dict]) -> str:
     """반복 회차별 정확도 그래프와 표. 회차가 2 이상인 기록에서만 그린다."""
     rows = repeat_rows(records)
@@ -531,6 +594,6 @@ def render_html(records: list[dict], rows: list[dict] | None = None) -> str:
         f"<h1>NetRunner 라운드 결과</h1>"
         f"<p class='muted'>측정 위치: 클라이언트 컨테이너 · 라운드 {len(records) - failed}개 · "
         f"검증에서 거부된 제안 {rejected}개{failure_note}</p>"
-        f"{''.join(table)}{misdiagnosis_section(records)}{repeat_section(records)}"
+        f"{''.join(table)}{fault_section(records)}{misdiagnosis_section(records)}{repeat_section(records)}"
         f"<h2 class='sec'>라운드별 결과</h2>{cards}</body></html>"
     )
