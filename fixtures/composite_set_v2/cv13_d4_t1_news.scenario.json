@@ -1,0 +1,22 @@
+{
+  "scenario_id": "CV13-D4-T1-NEWS",
+  "target_url": "http://news.lab/",
+  "faults": [
+    {
+      "id": "D4",
+      "params": {
+        "domain": "news.lab",
+        "delay_ms": 2000
+      }
+    },
+    {
+      "id": "T1",
+      "params": {
+        "port": 80
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "D4, T1 조합"
+}

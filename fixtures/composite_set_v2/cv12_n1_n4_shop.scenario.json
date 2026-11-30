@@ -1,0 +1,22 @@
+{
+  "scenario_id": "CV12-N1-N4-SHOP",
+  "target_url": "http://shop.lab/",
+  "faults": [
+    {
+      "id": "N1",
+      "params": {
+        "delay_ms": 300,
+        "jitter_ms": 50
+      }
+    },
+    {
+      "id": "N4",
+      "params": {
+        "rate_kbit": 512
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "N1, N4 조합"
+}
