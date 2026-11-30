@@ -1,0 +1,20 @@
+{
+  "scenario_id": "CV09-S1-D4-SHOP",
+  "target_url": "https://shop.lab/",
+  "faults": [
+    {
+      "id": "S1",
+      "params": {}
+    },
+    {
+      "id": "D4",
+      "params": {
+        "domain": "shop.lab",
+        "delay_ms": 2000
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "S1, D4 조합"
+}
