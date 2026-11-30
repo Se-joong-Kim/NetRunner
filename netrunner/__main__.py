@@ -23,6 +23,7 @@ from .docker_lab import DockerLab
 from .glm_baseline import GlmBaselineDiagnoser
 from .glm_client import DEFAULT_MODEL, OpencodeComplete
 from .lab import Lab, MockLab, ReplayRunner, order_faults_for_injection
+from .pass_k import format_pass_k, pass_k_rows
 from .records import default_runs_dir, ensure_private_dir, open_private, write_private_text
 from .referee import Referee, feedback_for
 from .report import (
@@ -212,6 +213,7 @@ def cmd_run(args) -> int:
 
     rows = summarize(records)
     print(format_table(rows))
+    _print_pass_k(records, args.repeat)
     html_path = _save_report(records_path, records, rows)
     print(f"\n기록: {records_path}\n결과 화면: {html_path}")
     return 1 if stopped else 0
@@ -224,11 +226,18 @@ def _save_report(records_path: Path, records: list[dict], rows: list[dict]) -> P
     return html_path
 
 
+def _print_pass_k(records: list[dict], k: int) -> None:
+    """반복 측정이면(k가 2 이상) 시나리오 단위 pass@k 표를 덧붙여 낸다."""
+    if k >= 2:
+        print("\n" + format_pass_k(pass_k_rows(records, k)))
+
+
 def cmd_report(args) -> int:
     """라운드 기록으로 지표 표와 선택적으로 HTML 화면을 만든다."""
     records = load_records(args.records)
     rows = summarize(records)
     print(format_table(rows))
+    _print_pass_k(records, args.k)
     if args.html:
         write_private_text(args.html, render_html(records, rows))
         print(f"\n결과 화면: {args.html}")
@@ -486,6 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="라운드 기록으로 지표와 결과 화면 생성")
     p.add_argument("records")
     p.add_argument("--html", help="결과 화면 파일(정답이 들어 있으니 저장소 밖에 둔다)")
+    p.add_argument("--k", type=int, default=3, help="pass@k의 k(기본 3, 1이면 표를 내지 않음)")
     p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("lab-check", help="실제 실험망의 장애 재현과 복구 확인")
