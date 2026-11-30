@@ -12,6 +12,7 @@ from netrunner.contracts import FaultSpec, LabResult, Scenario, read_json
 from netrunner.diagnoser import ReplayDiagnoser
 from netrunner.docker_lab import ROOT, DockerLab
 from netrunner.faults import FAULTS
+from netrunner.lab import order_faults_for_injection
 from netrunner.referee import Referee
 from netrunner.tools import missing_parts
 from netrunner.validate import LabInfo, validate
@@ -33,7 +34,6 @@ def test_invalid_faults_and_urls_never_run_commands(monkeypatch):
     monkeypatch.setattr(lab, "_run", lambda *args, **kwargs: pytest.fail("unexpected command"))
     assert not lab.inject(FaultSpec("D2", {"domain": "shop.lab", "ip": "8.8.8.8"})).ok
     assert not lab.inject(FaultSpec("D2", {"domain": "shop.lab", "ip": "10.20.0.10"})).ok
-    assert not lab.inject(FaultSpec("T2", {"port": 443})).ok
     assert not lab.inject(FaultSpec("T1", {"port": True})).ok
     assert not lab.inject(FaultSpec("N1", {"delay_ms": 19})).ok
     assert not lab.inject(FaultSpec("N1", {"delay_ms": True})).ok
@@ -43,6 +43,42 @@ def test_invalid_faults_and_urls_never_run_commands(monkeypatch):
     assert not lab.inject(FaultSpec("B2", {"domain": "shop.lab", "block_ip": "10.20.0.99"})).ok
     assert not lab.health_check("http://example.com/").ok
     assert not lab.health_check("http://shop.lab:0/").ok
+
+
+def test_https_tcp_faults_target_port_443(monkeypatch):
+    lab = DockerLab()
+    calls = []
+    monkeypatch.setattr(
+        lab,
+        "_run",
+        lambda *args, **kwargs: calls.append(args) or {"exit_code": 0},
+    )
+    assert lab.inject(FaultSpec("T2", {"port": 443})).ok
+    assert calls == [
+        (
+            "web",
+            "iptables",
+            "-A",
+            "NETRUNNER",
+            "-p",
+            "tcp",
+            "--dport",
+            "443",
+            "-j",
+            "REJECT",
+            "--reject-with",
+            "tcp-reset",
+        )
+    ]
+
+
+def test_b1_injection_follows_tls_settings_but_precedes_tcp_filters():
+    faults = [
+        FaultSpec("T2", {"port": 443}),
+        FaultSpec("B1", {"domain": "shop.lab"}),
+        FaultSpec("S1", {}),
+    ]
+    assert [fault.id for fault in order_faults_for_injection(faults)] == ["S1", "B1", "T2"]
 
 
 def test_d2_allows_other_lab_hosts(monkeypatch):
@@ -413,8 +449,9 @@ def test_verify_combo_serializes_per_fault_evidence(monkeypatch):
     )
     verified_faults = []
 
-    def verify(single):
+    def verify(single, **kwargs):
         verified_faults.append(single.faults[0].id)
+        assert [item.id for item in kwargs["co_faults"]] == ["N1"]
         return LabResult(True, "stub verification", {"fault_id": single.faults[0].id})
 
     monkeypatch.setattr(lab, "verify_symptom", verify)
@@ -803,6 +840,118 @@ def test_real_b2_recovers(domain, scheme):
     finally:
         assert lab.reset().ok
         assert lab.health_check(scenario.target_url).ok
+
+
+@pytest.mark.skipif(os.environ.get("NETRUNNER_INTEGRATION") != "1", reason="Docker 실험망 필요")
+@pytest.mark.parametrize("fault_id", ["B1", "B2"])
+def test_real_blocking_fault_with_maximum_n1_through_referee(fault_id):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/fixed_set/fs19_s1_shop.scenario.json")
+    )
+    params = {"domain": "shop.lab"}
+    if fault_id == "B2":
+        params["block_ip"] = lab.hosts["block_page"]
+    scenario.faults = [
+        FaultSpec(fault_id, params),
+        FaultSpec("N1", {"delay_ms": 2000, "jitter_ms": 500}),
+    ]
+    diagnosis = {"round_id": "test", "model": "test", "method": "C", "findings": [], "trace": []}
+    record = Referee(lab, ReplayDiagnoser([diagnosis]), lab.lab_info).run_round(scenario)
+    assert record["status"] == "scored", record["lab_log"]
+    assert record["reset_verified"]
+    assert next(step for step in record["lab_log"] if step["step"] == "verify_symptom")["ok"]
+
+
+@pytest.mark.skipif(os.environ.get("NETRUNNER_INTEGRATION") != "1", reason="Docker 실험망 필요")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "b1_s1",
+        "b1_s2",
+        "b1_h1_n2",
+        "b1_h2",
+        "b1_t1",
+        "b1_t2",
+        "b1_d1",
+        "b1_d2_s1",
+        "b1_d3_h1",
+        "b1_b2",
+        "b2_n2",
+        "b1_d4_n1",
+        "b2_d4_n1",
+    ],
+)
+def test_real_broad_blocking_composites_through_referee(case):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/fixed_set/fs19_s1_shop.scenario.json")
+    )
+    scenario.target_url = "https://shop.lab/"
+    if case == "b1_s1":
+        faults = [FaultSpec("B1", {"domain": "shop.lab"}), FaultSpec("S1", {})]
+    elif case == "b1_s2":
+        faults = [
+            FaultSpec("B1", {"domain": "shop.lab"}),
+            FaultSpec("S2", {"cert_domain": "news.lab"}),
+        ]
+    elif case == "b1_h1_n2":
+        faults = [
+            FaultSpec("B1", {"domain": "shop.lab"}),
+            FaultSpec("H1", {}),
+            FaultSpec("N2", {"loss_pct": 30}),
+        ]
+    elif case == "b1_h2":
+        faults = [FaultSpec("B1", {"domain": "shop.lab"}), FaultSpec("H2", {})]
+    elif case == "b1_t2":
+        faults = [FaultSpec("B1", {"domain": "shop.lab"}), FaultSpec("T2", {"port": 443})]
+    elif case == "b1_t1":
+        faults = [FaultSpec("B1", {"domain": "shop.lab"}), FaultSpec("T1", {"port": 443})]
+    elif case == "b1_d1":
+        faults = [
+            FaultSpec("B1", {"domain": "shop.lab"}),
+            FaultSpec("D1", {"domain": "shop.lab"}),
+        ]
+    elif case == "b1_d2_s1":
+        faults = [
+            FaultSpec("B1", {"domain": "shop.lab"}),
+            FaultSpec("D2", {"domain": "shop.lab", "ip": "10.20.0.99"}),
+            FaultSpec("S1", {}),
+        ]
+    elif case == "b1_d3_h1":
+        faults = [
+            FaultSpec("B1", {"domain": "shop.lab"}),
+            FaultSpec("D3", {}),
+            FaultSpec("H1", {}),
+        ]
+    elif case == "b1_b2":
+        faults = [
+            FaultSpec("B1", {"domain": "shop.lab"}),
+            FaultSpec("B2", {"domain": "shop.lab", "block_ip": lab.hosts["block_page"]}),
+        ]
+    elif case == "b2_n2":
+        faults = [
+            FaultSpec("B2", {"domain": "shop.lab", "block_ip": lab.hosts["block_page"]}),
+            FaultSpec("N2", {"loss_pct": 30}),
+        ]
+    elif case == "b1_d4_n1":
+        faults = [
+            FaultSpec("B1", {"domain": "shop.lab"}),
+            FaultSpec("D4", {"delay_ms": 3000}),
+            FaultSpec("N1", {"delay_ms": 2000, "jitter_ms": 500}),
+        ]
+    else:
+        faults = [
+            FaultSpec("B2", {"domain": "shop.lab", "block_ip": lab.hosts["block_page"]}),
+            FaultSpec("D4", {"delay_ms": 3000}),
+            FaultSpec("N1", {"delay_ms": 2000, "jitter_ms": 500}),
+        ]
+    scenario.faults = faults
+    diagnosis = {"round_id": "test", "model": "test", "method": "C", "findings": [], "trace": []}
+    record = Referee(lab, ReplayDiagnoser([diagnosis]), lab.lab_info).run_round(scenario)
+    assert record["status"] == "scored", record["lab_log"]
+    assert record["reset_verified"]
+    assert next(step for step in record["lab_log"] if step["step"] == "verify_symptom")["ok"]
 
 
 @pytest.mark.skipif(os.environ.get("NETRUNNER_INTEGRATION") != "1", reason="Docker 실험망 필요")

@@ -191,6 +191,8 @@ def build_prompt(
             "## 규칙",
             _fault_count_rule(max_faults),
             f"- 함께 걸 수 없는 조합: {conflicts}",
+            "- 추가 실험망 제약: N1+N2, D1/D2/D3+D4는 함께 고르지 않는다. "
+            "N3/N4는 비경로 장애와 조합하지 않는다.",
             f"- 대상 URL: {target_url} (도메인 {target.domain}, 포트 {target.port})",
             f"- 증상 문장은 {MAX_COMPLAINT_LEN}자 이내. 다음 단어를 쓰지 않는다: "
             + ", ".join(CLUE_WORDS),

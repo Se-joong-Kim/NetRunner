@@ -234,6 +234,7 @@ FAULTS: dict[str, Fault] = {
             "만료된 인증서",
             "만료 인증서로 nginx 재시작",
             {},
+            blocking=True,
             layer=5,
             https_only=True,
             # 자동 판정 신호는 세 가지다.
@@ -260,6 +261,7 @@ FAULTS: dict[str, Fault] = {
             "이름이 다른 인증서",
             "다른 도메인 인증서로 교체",
             {"cert_domain": _DOMAIN},
+            blocking=True,
             layer=5,
             https_only=True,
             signals=(

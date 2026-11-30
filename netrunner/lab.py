@@ -13,8 +13,9 @@ from .contracts import FaultSpec, LabResult, Probe, ProbeResult, Scenario
 
 
 def order_faults_for_injection(faults: list[FaultSpec]) -> list[FaultSpec]:
-    """T1/T2는 다른 장애 주입 뒤에 적용해 실험망 설정을 덮어쓰지 않게 한다."""
-    return sorted(faults, key=lambda fault: fault.id in {"T1", "T2"})
+    """B1은 서버 설정 뒤, T1/T2는 모든 장애 뒤에 주입한다."""
+    priority = {"B1": 1, "T1": 2, "T2": 2}
+    return sorted(faults, key=lambda fault: priority.get(fault.id, 0))
 
 
 class Lab(Protocol):

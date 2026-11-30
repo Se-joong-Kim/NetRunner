@@ -235,10 +235,6 @@ def test_dns_wrong_ip_masks_later_tcp_fault_but_not_path_fault():
             {"id": "D4", "params": {"delay_ms": 500}},
         ],
         [
-            {"id": "B1", "params": {"domain": "shop.lab"}},
-            {"id": "H1"},
-        ],
-        [
             {"id": "N3", "params": {"min_size": 1300}},
             {"id": "T2", "params": {"port": 80}},
         ],
@@ -248,6 +244,94 @@ def test_lab_unsupported_combinations_are_rejected_by_shared_validation(faults):
     v = validate(scenario(faults=faults), LAB)
     assert not v.ok
     assert any("faults:" in error for error in v.errors)
+
+
+@pytest.mark.parametrize("fault_id", ["B1", "B2"])
+def test_blocking_fault_with_n1_is_observable(fault_id):
+    params = {"domain": "shop.lab"}
+    if fault_id == "B2":
+        params["block_ip"] = LAB.hosts["block_page"]
+    v = validate(
+        scenario(
+            target_url="https://shop.lab/",
+            faults=[{"id": fault_id, "params": params}, {"id": "N1", "params": {"delay_ms": 200}}],
+        ),
+        LAB,
+    )
+    assert v.ok, v.errors
+    assert v.observable == [True, True]
+
+
+@pytest.mark.parametrize(
+    "faults,observable",
+    [
+        (
+            [
+                {"id": "B1", "params": {"domain": "shop.lab"}},
+                {"id": "T2", "params": {"port": 443}},
+            ],
+            [False, True],
+        ),
+        (
+            [
+                {"id": "B1", "params": {"domain": "shop.lab"}},
+                {"id": "D1", "params": {"domain": "shop.lab"}},
+            ],
+            [False, True],
+        ),
+        (
+            [{"id": "B1", "params": {"domain": "shop.lab"}}, {"id": "S1"}],
+            [True, False],
+        ),
+        (
+            [{"id": "B1", "params": {"domain": "shop.lab"}}, {"id": "H1"}],
+            [True, False],
+        ),
+        (
+            [
+                {
+                    "id": "B2",
+                    "params": {"domain": "shop.lab", "block_ip": LAB.hosts["block_page"]},
+                },
+                {"id": "D4", "params": {"delay_ms": 3000}},
+            ],
+            [True, True],
+        ),
+        (
+            [
+                {
+                    "id": "B2",
+                    "params": {"domain": "shop.lab", "block_ip": LAB.hosts["block_page"]},
+                },
+                {"id": "N1", "params": {"delay_ms": 2000, "jitter_ms": 500}},
+                {"id": "H1"},
+            ],
+            [True, True, False],
+        ),
+        (
+            [
+                {"id": "B1", "params": {"domain": "shop.lab"}},
+                {"id": "H1"},
+                {"id": "N2", "params": {"loss_pct": 30}},
+            ],
+            [True, False, True],
+        ),
+        (
+            [
+                {"id": "B1", "params": {"domain": "shop.lab"}},
+                {
+                    "id": "B2",
+                    "params": {"domain": "shop.lab", "block_ip": LAB.hosts["block_page"]},
+                },
+            ],
+            [False, True],
+        ),
+    ],
+)
+def test_blocking_fault_composites_validate_with_layer_observability(faults, observable):
+    v = validate(scenario(target_url="https://shop.lab/", faults=faults), LAB)
+    assert v.ok, v.errors
+    assert v.observable == observable
 
 
 def test_tls_fault_masks_http_fault_regardless_of_scenario_order():
