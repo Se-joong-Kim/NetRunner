@@ -1,0 +1,21 @@
+{
+  "scenario_id": "CV01-D1-N2-SHOP",
+  "target_url": "http://shop.lab/",
+  "faults": [
+    {
+      "id": "D1",
+      "params": {
+        "domain": "shop.lab"
+      }
+    },
+    {
+      "id": "N2",
+      "params": {
+        "loss_pct": 10
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "D1, N2 조합"
+}

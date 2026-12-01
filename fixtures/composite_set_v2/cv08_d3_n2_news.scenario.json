@@ -1,0 +1,19 @@
+{
+  "scenario_id": "CV08-D3-N2-NEWS",
+  "target_url": "http://news.lab/",
+  "faults": [
+    {
+      "id": "D3",
+      "params": {}
+    },
+    {
+      "id": "N2",
+      "params": {
+        "loss_pct": 10
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "D3, N2 조합"
+}

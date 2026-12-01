@@ -1,0 +1,22 @@
+{
+  "scenario_id": "CV04-D2-N2-NEWS",
+  "target_url": "http://news.lab/",
+  "faults": [
+    {
+      "id": "D2",
+      "params": {
+        "domain": "news.lab",
+        "ip": "10.20.0.201"
+      }
+    },
+    {
+      "id": "N2",
+      "params": {
+        "loss_pct": 10
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "D2, N2 조합"
+}
