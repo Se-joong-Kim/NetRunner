@@ -164,6 +164,8 @@ class Referee:
                 toolbox.close()
                 rec["probes"] = [asdict(p) for p in toolbox.probes()]
                 rec["rejected_calls"] = [asdict(c) for c in toolbox.rejected_calls()]
+                if turns := toolbox.llm_turns():
+                    rec["llm_turns"] = turns
             elapsed = time.monotonic() - t0
             if diagnosis.round_id != round_id:
                 return end(Status.INVALID, "진단의 round_id가 brief와 다름")

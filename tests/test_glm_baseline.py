@@ -1,5 +1,6 @@
 import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,6 +12,7 @@ from netrunner.contracts import (
     ContractError,
     Finding,
     Limits,
+    NormalReading,
     ProbeResult,
     RoundBrief,
     Scenario,
@@ -106,7 +108,14 @@ def test_baseline_retries_invalid_output_without_accessing_toolbox(invalid):
 
     assert result.findings == [Finding("TCP", "연결 거부")]
     assert result.llm_calls == model.call_count == 2
-    assert not tools.mock_calls
+    assert [call.args for call in tools.record_llm_turn.call_args_list] == [
+        ("invalid_response",),
+        ("findings",),
+    ]
+    assert tools.record_llm_turn.call_args.kwargs["findings"] == [
+        Finding("TCP", "연결 거부").label
+    ]
+    tools.call.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -158,6 +167,20 @@ def test_baseline_prompt_handles_ambiguity_without_requiring_a_curl_error(curl_e
     assert "증상 자체에 뚜렷한 단서가 있으면 사용한다" in prompt
     assert "구분할 수 없으면" in prompt
     assert json.loads(prompt.splitlines()[-1]).get("curl_error") == curl_error
+
+
+def test_baseline_passes_measured_normal_values_with_optional_curl_error():
+    diagnoser, model = baseline_with_responses({"findings": []})
+    normal = NormalReading(ping_ms=0.12, dns_ms=0, total_ms=1.8)
+    brief = BaselineBrief("r1", TARGET, "접속 실패", normal=normal, curl_error="HTTP 502")
+
+    diagnoser.diagnose(brief, Mock())
+
+    prompt = model.call_args.kwargs["input"]
+    payload = json.loads(prompt.splitlines()[-1])
+    assert payload["normal"] == asdict(normal)
+    assert payload["curl_error"] == "HTTP 502"
+    assert "같은 항목의 현재 관측값이 있고 정상값과 크게 다르면" in prompt
 
 
 @pytest.mark.parametrize("limits", [Limits(max_llm_calls=0), Limits(max_seconds=0)])
