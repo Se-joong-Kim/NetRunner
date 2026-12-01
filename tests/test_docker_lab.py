@@ -353,13 +353,18 @@ def test_d4_requires_expected_address_in_timed_answer(
     assert lab.verify_symptom(scenario, co_faults=co_faults).ok is expected
 
 
-@pytest.mark.parametrize(("loss", "expected"), [(1, False), (28, True), (80, False)])
-def test_n2_checks_measured_loss_against_configured_rate(monkeypatch, tmp_path, loss, expected):
+@pytest.mark.parametrize(
+    ("configured", "transmitted", "loss", "expected"),
+    [(30, 100, 1, False), (30, 100, 28, True), (30, 100, 80, False), (1, 900, 0.5, True)],
+)
+def test_n2_checks_measured_loss_against_configured_rate(
+    monkeypatch, tmp_path, configured, transmitted, loss, expected
+):
     lab = DockerLab()
     scenario = Scenario.from_dict(
         read_json(ROOT / "fixtures/first_integration/r1_dns_old_ip.scenario.json")
     )
-    scenario.faults = [FaultSpec("N2", {"loss_pct": 30})]
+    scenario.faults = [FaultSpec("N2", {"loss_pct": configured})]
     pcap = tmp_path / "n2.pcap"
     pcap.touch()
     monkeypatch.setattr(lab, "_dns", lambda *a: {"exit_code": 0, "stdout": lab.config["web_ip"]})
@@ -370,8 +375,14 @@ def test_n2_checks_measured_loss_against_configured_rate(monkeypatch, tmp_path, 
 
     def ping(service, command, *args, timeout):
         assert service == "client" and command == "ping"
+        assert int(args[args.index("-c") + 1]) == transmitted
         assert timeout > int(args[args.index("-w") + 1])
-        return {"exit_code": 0, "stdout": f"100 packets transmitted, {loss}% packet loss"}
+        received = transmitted - round(transmitted * loss / 100)
+        return {
+            "exit_code": 0,
+            "stdout": f"{transmitted} packets transmitted, {received} packets received, "
+            f"{int(loss)}% packet loss",
+        }
 
     monkeypatch.setattr(lab, "_run", ping)
     result = lab.verify_symptom(scenario)

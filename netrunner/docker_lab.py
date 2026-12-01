@@ -1004,7 +1004,8 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
         elif fault.id == "N2":
             samples = []
             loss_pct = fault.params["loss_pct"]
-            sample_count = 300 if loss_pct <= 5 else 100
+            # 저손실에서도 정상 표본에 손실이 하나도 없을 확률을 낮춘다.
+            sample_count = max(300, math.ceil(900 / loss_pct)) if loss_pct <= 5 else 100
             ping_deadline = math.ceil(sample_count * 0.05) + 5
             for _ in range(3):
                 ping = self._run(
@@ -1022,13 +1023,18 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                     timeout=ping_deadline + 5,
                 )
                 samples.append(ping)
-                match = re.search(r"(\d+(?:\.\d+)?)% packet loss", ping["stdout"])
-                if ping["exit_code"] in (0, 1) and match:
+                match = re.search(
+                    r"(?m)^(\d+) packets transmitted, (\d+)(?: packets)? received,",
+                    ping["stdout"],
+                )
+                if ping["exit_code"] in (0, 1) and match and int(match.group(1)) == sample_count:
+                    observed = 100 * (sample_count - int(match.group(2))) / sample_count
                     break
+            else:
+                observed = 0
             observations["ping_samples"] = samples
             # 한 표본의 손실률을 설정값과 비교한다. 반올림과 표본 오차를 허용한다.
             margin = 4 * math.sqrt(loss_pct * (100 - loss_pct) / sample_count) + 100 / sample_count
-            observed = float(match.group(1)) if match and ping["exit_code"] in (0, 1) else 0
             ok = 0 < observed < 100 and abs(observed - loss_pct) <= margin
         elif fault.id == "N4":
             load_stop = self._stop_load()
