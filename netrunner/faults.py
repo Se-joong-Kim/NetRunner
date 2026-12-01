@@ -120,7 +120,7 @@ FAULTS: dict[str, Fault] = {
             "DNS",
             "지연",
             "DNS만 느림",
-            "53번 포트 트래픽만 netem 지연",
+            "주 DNS 컨테이너 eth0 송신 전체에 netem 지연",
             {
                 "domain": Param("domain", required=False),
                 "delay_ms": Param("int", min=100, max=3000),
@@ -234,6 +234,7 @@ FAULTS: dict[str, Fault] = {
             "만료된 인증서",
             "만료 인증서로 nginx 재시작",
             {},
+            # 인증서 검증이 실패하면 뒤의 HTTP 응답은 관측되지 않는다.
             blocking=True,
             layer=5,
             https_only=True,
@@ -261,6 +262,7 @@ FAULTS: dict[str, Fault] = {
             "이름이 다른 인증서",
             "다른 도메인 인증서로 교체",
             {"cert_domain": _DOMAIN},
+            # 이름 검증 실패도 HTTP 요청 전에 연결을 끝낸다.
             blocking=True,
             layer=5,
             https_only=True,
