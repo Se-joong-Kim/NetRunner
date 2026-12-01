@@ -36,6 +36,11 @@ from .toolbox import Toolbox
 from .tools import tools_for_method
 from .validate import LabInfo, validate
 
+# 진단기 오류 사유의 머리말. Breaker 피드백에는 이 종류만 넘긴다.
+FORMAT_ERROR_KIND = "진단 출력 형식 오류"
+RUN_ERROR_KIND = "진단 실행 오류"
+DIAGNOSER_ERROR_KINDS = (FORMAT_ERROR_KIND, RUN_ERROR_KIND)
+
 
 class Referee:
     """라운드를 순서대로 돌리고 결과를 기록하는 심판."""
@@ -155,9 +160,9 @@ class Referee:
             try:
                 diagnosis = self.diagnoser.diagnose(brief, toolbox)
             except ContractError as e:
-                return end(Status.INVALID, f"진단 출력 형식 오류: {e}")
+                return end(Status.INVALID, f"{FORMAT_ERROR_KIND}: {e}")
             except Exception as e:  # Diagnoser 쪽 오류로 실험망 복구가 빠지면 안 된다
-                return end(Status.INVALID, f"진단 실행 오류: {type(e).__name__}: {e}")
+                return end(Status.INVALID, f"{RUN_ERROR_KIND}: {type(e).__name__}: {e}")
             finally:
                 # 라운드 뒤에는 창구로 실험망을 만질 수 없게 닫고,
                 # 실행된 검사는 기록에 남긴다.
@@ -271,6 +276,14 @@ class Referee:
             fp.write(json.dumps(rec, ensure_ascii=False, default=repr) + "\n")
 
 
+def _breaker_reason(reason: str) -> str:
+    """진단기 오류 사유에서 종류만 남긴다. 예외 원문은 Breaker로 보내지 않는다."""
+    for kind in DIAGNOSER_ERROR_KINDS:
+        if reason.startswith(kind):
+            return kind
+    return reason
+
+
 def feedback_for(rec: dict) -> BreakerFeedback | None:
     """대결용 시나리오를 실제 제안한 기록만 Breaker에 돌려준다."""
     if rec["origin"] == "fixed" or rec["status"] == Status.PROPOSAL_FAILED:
@@ -281,7 +294,7 @@ def feedback_for(rec: dict) -> BreakerFeedback | None:
         faults=answer.faults,
         complaint=answer.complaint,
         valid=rec["status"] == Status.SCORED,
-        invalid_reason=rec["invalid_reason"],
+        invalid_reason=_breaker_reason(rec["invalid_reason"]),
     )
     if rec["status"] == Status.REJECTED:
         fb.invalid_reason += ": " + "; ".join(rec["validation"]["errors"])
