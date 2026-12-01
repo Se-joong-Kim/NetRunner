@@ -1,0 +1,23 @@
+{
+  "scenario_id": "CV15-B2-N1-NEWS",
+  "target_url": "http://news.lab/",
+  "faults": [
+    {
+      "id": "B2",
+      "params": {
+        "domain": "news.lab",
+        "block_ip": "10.20.0.12"
+      }
+    },
+    {
+      "id": "N1",
+      "params": {
+        "delay_ms": 300,
+        "jitter_ms": 50
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "B2, N1 조합"
+}
