@@ -21,7 +21,7 @@ LLM을 쓰지 않는다. 심판이 넘긴 라운드 정보(RoundBrief)와 도구
         보조 DNS와 다른 주소 → 그 주소가 웹 페이지를 주면 DNS 변조,
         아니면 잘못된 주소. 보조 DNS보다 100ms 이상 느림 → 지연.
         경로가 느리면 DNS 쪽 원인은 내지 않고 경로 탓으로 본다.
-  경로  왕복 10ms 이상 → 작은·큰 ping 평균이 25% 이상 다르면 큐잉 지연,
+  경로  왕복이 정상값보다 10ms 이상 늘면 → 작은·큰 ping 평균이 25% 이상 다르면 큐잉 지연,
         아니면 지연. 지연이 없을 때 손실이 있으면 손실, 작은 패킷은
         모두 가고 큰 패킷만 모두 사라지면 MTU 블랙홀.
   TCP   연결 거부 → 연결 거부. 연결 시간 초과(경로 정상) → 무응답 차단.
@@ -37,14 +37,17 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
-from .contracts import Diagnosis, Evidence, Finding, RoundBrief
+from .contracts import Diagnosis, Evidence, Finding, NormalReading, RoundBrief
 from .faults import FAULTS
+from .probe_output import read_curl, read_dig, read_ping
 from .toolbox import Toolbox
 
 # 기본 DNS가 보조 DNS보다 이만큼 느리면 DNS 지연으로 본다(D4 최소 100ms).
+# 접속 요청의 이름 확인 시간도 정상값보다 이만큼 늘었는지로 본다.
 SLOW_DNS_MS = 100
-# 왕복 시간 평균이 이 값 이상이면 경로가 느리다고 본다. 실험망의
-# 평소 왕복 시간은 1ms 미만이다(faults.py N1 주석).
+# 왕복 시간 평균이 정상값보다 이만큼 이상 늘면 경로가 느리다고 본다.
+# 심판이 잰 정상값(RoundBrief.normal)이 없으면 0ms를 정상으로 본다.
+# 실험망의 평소 왕복 시간은 1ms 미만이다(faults.py N1 주석).
 SLOW_PATH_MS = 10
 # 작은·큰 ping의 평균이 이 비율 이상 다르면 지연이 부하에 따라 바뀌는
 # 큐잉 지연으로 본다. 고정 지연은 크기와 시점에 상관없이 평균이 같다.
@@ -71,79 +74,6 @@ class Seen:
     def packet(self, number: int) -> str:
         """캡처의 패킷 하나를 가리키는 근거 참조."""
         return f"pcap:{self.probe_id}#{number}"
-
-
-@dataclass(frozen=True)
-class DigView:
-    """dig 출력에서 규칙에 쓰는 값."""
-
-    status: str | None
-    addresses: frozenset[str]
-    query_ms: int | None
-    timed_out: bool
-
-
-@dataclass(frozen=True)
-class CurlView:
-    """curl 출력에서 규칙에 쓰는 값."""
-
-    exit_code: int | None
-    http_code: int
-    lookup_s: float
-    connect_s: float
-    location: str | None
-
-    @property
-    def resolved(self) -> bool:
-        """이름 확인을 마쳤는지. 마치지 못하면 시간이 0으로 남는다."""
-        return self.lookup_s > 0 or self.connect_s > 0
-
-
-@dataclass(frozen=True)
-class PingView:
-    """ping 요약에서 규칙에 쓰는 값."""
-
-    sent: int
-    received: int
-    avg_ms: float | None
-
-
-def read_dig(output: str) -> DigView:
-    """DNS 질의(dig) 출력에서 응답 상태, A 레코드 주소, 질의 시간, 무응답을 읽는다."""
-    status = re.search(r"status: (\w+)", output)
-    query = re.search(r"Query time: (\d+) msec", output)
-    return DigView(
-        status.group(1) if status else None,
-        frozenset(re.findall(r"(?m)^\S+\s+\d+\s+IN\s+A\s+(\d+\.\d+\.\d+\.\d+)\s*$", output)),
-        int(query.group(1)) if query else None,
-        status is None and bool(re.search(r"timed out|no servers could be reached", output)),
-    )
-
-
-def read_curl(output: str) -> CurlView:
-    """HTTP 요청(curl) 출력의 -w 값과 -v 기록에서 규칙에 쓰는 값을 읽는다."""
-
-    def value(name: str) -> str | None:
-        m = re.search(rf"{name}=([\d.]+)", output)
-        return m.group(1) if m else None
-
-    exit_code = value("exit_code")
-    location = re.search(r"(?mi)^< location:\s*(\S+)", output)
-    return CurlView(
-        int(exit_code) if exit_code else None,
-        int(value("http_code") or 0),
-        float(value("time_namelookup") or 0),
-        float(value("time_connect") or 0),
-        location.group(1) if location else None,
-    )
-
-
-def read_ping(output: str) -> PingView:
-    """왕복 확인(ping) 요약 줄에서 보낸 수, 받은 수, 평균 왕복 시간을 읽는다."""
-    counts = re.search(r"(\d+) packets transmitted, (\d+) (?:packets )?received", output)
-    rtt = re.search(r"min/avg/max(?:/mdev)? = [\d.]+/([\d.]+)/", output)
-    sent, received = (int(counts.group(1)), int(counts.group(2))) if counts else (0, 0)
-    return PingView(sent, received, float(rtt.group(1)) if rtt else None)
 
 
 def _finding(fault_id: str, seen: Seen, claim: str, ref: str | None = None) -> Finding:
@@ -195,8 +125,9 @@ class RuleDiagnoser:
             "ping", {"host": path_host, "count": BIG_PING_COUNT, "size": BIG_PING_SIZE}
         )
 
-        path_findings, path = _path_findings(small, big)
-        findings, blocked = _dns_findings(probes, url, primary, alt, web, path)
+        normal = brief.normal or NormalReading()
+        path_findings, path = _path_findings(small, big, normal)
+        findings, blocked = _dns_findings(probes, url, primary, alt, web, path, normal)
         findings += path_findings
         if not blocked:
             findings += _connection_findings(probes, url, web, path)
@@ -221,6 +152,7 @@ def _dns_findings(
     alt: Seen | None,
     web: Seen | None,
     path: _Path,
+    normal: NormalReading,
 ) -> tuple[list[Finding], bool]:
     """DNS 단계 규칙. (진단, 뒤 단계가 막혔는지)를 돌려준다."""
     if primary is None:
@@ -238,7 +170,7 @@ def _dns_findings(
         if retry and not read_dig(retry.output).timed_out:
             primary, p = retry, read_dig(retry.output)
         else:
-            return _dns_timeout(probes, url, retry or primary, web, alt_answers, path)
+            return _dns_timeout(probes, url, retry or primary, web, alt_answers, path, normal)
 
     if p.addresses and alt_answers and p.addresses != a.addresses:
         ip = min(p.addresses)
@@ -270,13 +202,14 @@ def _dns_timeout(
     web: Seen | None,
     alt_answers: bool,
     path: _Path,
+    normal: NormalReading,
 ) -> tuple[list[Finding], bool]:
     """기본 DNS가 두 번 다 시간 초과했을 때. 이름 확인과 캡처로 가른다."""
     if not alt_answers or path.delayed:
         return [], False  # 보조 DNS도 답이 없거나 경로가 느리면 DNS만의 문제로 좁히지 않는다
     w = read_curl(web.output) if web else None
     if web and w and w.resolved:
-        if w.lookup_s * 1000 < SLOW_DNS_MS:
+        if w.lookup_s * 1000 - (normal.lookup_ms or 0) < SLOW_DNS_MS:
             return [], False  # 이름 확인은 빨랐다: dig의 시간 초과는 일시적인 손실이다
         claim = (
             "dig는 기본 DNS 응답을 기다리다 시간 초과했지만, 접속 요청은 "
@@ -321,7 +254,9 @@ def _late_dns_reply(probes: _Probes, url: str, primary: Seen) -> Finding | None:
     return _finding("D4", cap, claim, ref=cap.packet(int(number)))
 
 
-def _path_findings(small: Seen | None, big: Seen | None) -> tuple[list[Finding], _Path]:
+def _path_findings(
+    small: Seen | None, big: Seen | None, normal: NormalReading
+) -> tuple[list[Finding], _Path]:
     """경로 단계 규칙. (진단, 경로 상태)를 돌려준다."""
     s = read_ping(small.output) if small else None
     b = read_ping(big.output) if big else None
@@ -329,7 +264,7 @@ def _path_findings(small: Seen | None, big: Seen | None) -> tuple[list[Finding],
         return [], _Path(ok=False, delayed=False)  # 경로가 끊겼거나 확인하지 못함
 
     averages = [v.avg_ms for v in (s, b) if v and v.avg_ms is not None]
-    if max(averages, default=0) >= SLOW_PATH_MS:
+    if max(averages, default=0) - (normal.ping_ms or 0) >= SLOW_PATH_MS:
         path = _Path(ok=False, delayed=True)
         if len(averages) == 2 and abs(averages[0] - averages[1]) >= QUEUE_SHIFT * max(averages):
             claim = (

@@ -22,12 +22,14 @@ from .contracts import (
     FaultOutcome,
     LabResult,
     Limits,
+    NormalReading,
     RoundBrief,
     Scenario,
     Status,
 )
 from .diagnoser import Diagnoser
 from .lab import Lab, ProbeRunner, order_faults_for_injection
+from .normal_reading import NORMAL_TOOLS, measure_normal
 from .records import ensure_private_dir, open_private
 from .scoring import score
 from .toolbox import Toolbox
@@ -46,11 +48,15 @@ class Referee:
         limits: Limits | None = None,
         records_path: str | Path | None = None,
         runner: ProbeRunner | None = None,
+        measure_normal: bool = False,
     ):
         self.lab = lab
         # 검사 도구를 실행할 쪽. 진입점이 라운드마다 바꿀 수 있다.
         # 없으면 도구 없이 진단한다.
         self.runner = runner
+        # 장애 주입 전 정상값을 잴지(#119). 실제 실험망에서만 켠다. 저장된
+        # 출력을 재생하는 실행기에서 켜면 재생할 출력을 먼저 써 버린다.
+        self.measure_normal = measure_normal
         self.diagnoser = diagnoser
         self.lab_info = lab_info
         self.limits = limits or Limits()
@@ -120,6 +126,7 @@ class Referee:
                 step("reset", self.lab.reset)
                 if not step("health_check", self.lab.health_check, scenario.target_url):
                     return end(Status.INVALID, "라운드 시작 전 실험망이 정상이 아님")
+            normal = self._normal_reading(scenario.target_url)
 
             # 3. 주입과 재현 확인
             for f in order_faults_for_injection(scenario.faults):
@@ -132,7 +139,7 @@ class Referee:
             allowed = tools_for_method(self.diagnoser.method)
             if allowed is None:
                 return end(Status.INVALID, f"알 수 없는 진단 방식: {self.diagnoser.method}")
-            brief_args = (round_id, scenario.target_url, scenario.complaint, self.limits)
+            brief_args = (round_id, scenario.target_url, scenario.complaint, self.limits, normal)
             if self.diagnoser.method == "B" and getattr(self.diagnoser, "needs_curl_brief", False):
                 curl_error = self._baseline_curl_error(scenario.target_url)
             else:
@@ -182,6 +189,18 @@ class Referee:
                 rec["reset_verified"] = reset_ok and after_ok
             rec["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self._append(rec)
+
+    def _normal_reading(self, url: str) -> NormalReading | None:
+        """주입 전 정상값을 진단기와 따로 연 창구로 잰다. 끄면 None."""
+        if not self.measure_normal or self.runner is None:
+            return None
+        tools = Toolbox(self.runner, self.lab_info, self.limits, NORMAL_TOOLS)
+        try:
+            return measure_normal(tools, url)
+        except Exception:  # 측정 실패는 라운드를 무효로 만들지 않고 값 없이 넘긴다
+            return None
+        finally:
+            tools.close()
 
     def _baseline_curl_error(self, url: str) -> str | None:
         """방식 B의 입력 준비용 curl 한 번에서 오류 한 줄을 골라낸다."""

@@ -4,7 +4,14 @@ from pathlib import Path
 import pytest
 
 from netrunner.breaker import BreakerError, FixedBreaker
-from netrunner.contracts import ContractError, Diagnosis, Limits, Scenario, read_json
+from netrunner.contracts import (
+    ContractError,
+    Diagnosis,
+    Limits,
+    NormalReading,
+    Scenario,
+    read_json,
+)
 from netrunner.diagnoser import ReplayDiagnoser
 from netrunner.faults import FAULTS
 from netrunner.lab import MockLab, ReplayRunner
@@ -462,7 +469,17 @@ def test_round_hides_answer_from_diagnoser():
 
     rec, lab = run_one(diag=Spy())
     assert rec["status"] == "scored" and rec["reset_verified"]
-    assert set(vars(seen[0])) == {"round_id", "target_url", "complaint", "limits"}
+    assert set(vars(seen[0])) == {"round_id", "target_url", "complaint", "limits", "normal"}
+    # 정상값(#119)은 주입 전에 잰 숫자만 담는다. 이 진입점은 재지 않는다.
+    assert seen[0].normal is None
+    assert set(NormalReading.__dataclass_fields__) == {
+        "ping_ms",
+        "dns_ms",
+        "alt_dns_ms",
+        "lookup_ms",
+        "connect_ms",
+        "total_ms",
+    }
     assert lab.calls[-2:] == ["reset", "health_check"]
 
 
