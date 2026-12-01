@@ -799,6 +799,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
         # have independent confirmation; D4 uses repeated DNS timing samples.
         curl_attempts = [curl]
         if "N2" in co_ids and fault.id == "D1":
+
             def matches_primary_symptom(result: dict) -> bool:
                 return result["exit_code"] == 6
 
@@ -890,9 +891,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             )
         elif fault.id == "D4":
             timed_dns_samples = [
-                self._dns_timed(
-                    self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout
-                )
+                self._dns_timed(self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout)
             ]
             alternate_timed_dns_samples = [
                 self._dns_timed(
