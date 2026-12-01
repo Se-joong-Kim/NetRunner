@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from .breaker import BreakerError, LLMBreaker, ProposalStats
@@ -289,19 +290,27 @@ def cmd_lab_check(args) -> int:
                             steps["verify_symptom"] = asdict(lab.verify_symptom(scenario))
                     else:
                         injections = []
+                        steps["inject_faults"] = injections
                         for fault in order_faults_for_injection(scenario.faults):
                             result = lab.inject(fault)
                             injections.append({"fault_id": fault.id, **asdict(result)})
                             if not result.ok:
                                 break
-                        steps["inject_faults"] = injections
                         if len(injections) == len(scenario.faults) and all(
                             result["ok"] for result in injections
                         ):
                             steps["verify_symptom"] = asdict(lab.verify_symptom(scenario))
+            except Exception as exc:
+                steps["error"] = {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
             finally:
-                steps["reset"] = asdict(lab.reset())
-                steps["health_check_after"] = asdict(lab.health_check(scenario.target_url))
+                for name, action in (
+                    ("reset", lab.reset),
+                    ("health_check_after", partial(lab.health_check, scenario.target_url)),
+                ):
+                    try:
+                        steps[name] = asdict(action())
+                    except Exception as exc:
+                        steps[name] = {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
                 with open_private(path) as fp:
                     fp.write(
                         json.dumps(
@@ -322,6 +331,7 @@ def cmd_lab_check(args) -> int:
                 and steps.get("verify_symptom", {}).get("ok", False)
                 and steps.get("reset", {}).get("ok", False)
                 and steps.get("health_check_after", {}).get("ok", False)
+                and "error" not in steps
             )
             print(f"{scenario.scenario_id}: {'성공' if ok else '실패'}")
             if not ok:

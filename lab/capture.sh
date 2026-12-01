@@ -15,6 +15,7 @@ trap 'exit 143' INT TERM
 timeout=${3:-5}
 attempts=${4:-1}
 resolve=${5:-}
+printf '%s\n' 'netrunner-capture-v2'
 
 tcpdump --immediate-mode -i eth0 -nn -U -Z nobody -w "$1" 'tcp port 80 or tcp port 443 or port 53' > /tmp/netrunner-tcpdump.log 2>&1 &
 capture_pid=$!

@@ -30,6 +30,8 @@ uv run pytest
 
 실제 실험망은 장애 16종을 단일 또는 지원되는 2~3개 조합으로 주입하고 복구한다(`config/lab.json`의 `enabled_faults`, #63, #106). Docker Desktop 또는 Docker Engine을 시작한 뒤 저장소 루트에서 실행한다.
 
+브랜치를 바꾸거나 실험망 스크립트가 바뀌면 이미지를 다시 빌드하고 컨테이너를 재생성한다. `--no-build`는 기존 이미지를 재사용하므로 새 캡처 스크립트를 자동으로 반영하지 않는다.
+
 ```sh
 docker build -t netrunner-lab ./lab
 docker compose up -d --no-build
