@@ -637,6 +637,19 @@ def test_feedback_only_for_breaker_rounds():
     assert not fb.valid and "loss_pct" in fb.invalid_reason
 
 
+def test_breaker_feedback_drops_diagnoser_error_text():
+    class Broken:
+        model, method = "fixture", "C"
+
+        def diagnose(self, brief, tools):
+            raise RuntimeError("opencode 종료 코드 1: 비밀 stderr")
+
+    rec, _ = run_one(diag=Broken(), sc=dict(R2_SC, origin="breaker"))
+    assert "비밀 stderr" in rec["invalid_reason"]  # 심판 기록에는 원문이 남는다
+    fb = feedback_for(rec)
+    assert not fb.valid and fb.invalid_reason == "진단 실행 오류"
+
+
 def test_records_are_appended_as_jsonl(tmp_path):
     out = tmp_path / "rounds.jsonl"
     Referee(MockLab(), ReplayDiagnoser([R2_DIAG]), LAB, records_path=out).run_round(
