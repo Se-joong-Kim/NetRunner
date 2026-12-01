@@ -1,0 +1,22 @@
+{
+  "scenario_id": "CV02-D4-N2-SHOP",
+  "target_url": "http://shop.lab/",
+  "faults": [
+    {
+      "id": "D4",
+      "params": {
+        "domain": "shop.lab",
+        "delay_ms": 2000
+      }
+    },
+    {
+      "id": "N2",
+      "params": {
+        "loss_pct": 10
+      }
+    }
+  ],
+  "complaint": "사이트가 열리지 않아요.",
+  "origin": "fixed",
+  "note": "D4, N2 조합"
+}
