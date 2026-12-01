@@ -55,6 +55,23 @@ def test_each_method_gets_its_own_tools(monkeypatch, tmp_path):
     assert "capture" in c.tool_names and "capture" not in c1.tool_names
 
 
+def test_run_measures_normal_only_when_probes_come_from_the_lab(monkeypatch, tmp_path):
+    # 저장된 출력을 재생할 때 정상값을 재면 재생할 출력을 먼저 써 버린다(#119).
+    seen = []
+    real = cli.Referee
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("measure_normal"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "Referee", spy)
+    _register(monkeypatch, a=_Silent("stub", "A"))
+    assert _run(tmp_path / "mock", "--diagnoser", "a") == 0
+    monkeypatch.setattr(cli, "PROBES_FROM_LAB", frozenset({"mock"}))
+    assert _run(tmp_path / "lab", "--diagnoser", "a") == 0
+    assert seen == [False, True]
+
+
 def test_run_with_diagnosers_stops_after_unverified_reset(monkeypatch, tmp_path):
     monkeypatch.setitem(cli.LAB_IMPLS, "mock", lambda _config: MockLab(broken_reset=True))
     _register(monkeypatch, a=_Silent("stub", "A"))

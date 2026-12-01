@@ -17,7 +17,7 @@ python -m pytest tests                          # 심판 테스트
 심판(`netrunner/referee.py`)이 진행한다.
 
 1. **검증**: 허용 목록, 매개변수 범위, 증상 설명의 원인 단서, 관측 가능성을 검사한다. 거부되면 Breaker가 다시 제안한다(최대 3회). 거부된 제안은 실험망을 건드리지 않는다.
-2. **정상 확인**: 실험망 `health_check`. 실패하면 `reset` 후 한 번 더 확인하고, 그래도 실패하면 무효 라운드로 처리한다. 실험망 함수가 예외를 내도 무효 라운드로 기록한다.
+2. **정상 확인**: 실험망 `health_check`. 실패하면 `reset` 후 한 번 더 확인하고, 그래도 실패하면 무효 라운드로 처리한다. 실험망 함수가 예외를 내도 무효 라운드로 기록한다. 진입점이 켜면(실제 실험망) 이어서 정상값을 잰다(3절 `normal`).
 3. **주입·재현 확인**: 장애마다 `inject`를 부른 뒤 `verify_symptom`을 부른다. 증상이 나타나지 않으면 무효 라운드다.
 4. **진단**: Diagnoser에게는 `RoundBrief`와 도구 창구(`Toolbox`)만 넘긴다. 검사는 창구로만 하고, 창구가 실제 출력을 기록한다. 시나리오 ID, 장애, 주입 로그, 정답은 넘기지 않는다.
 5. **채점·정답 공개**
@@ -74,11 +74,17 @@ python -m pytest tests                          # 심판 테스트
   "round_id": "3f9a1c0e",
   "target_url": "http://shop.lab/",
   "complaint": "사이트가 열리지 않아요.",
-  "limits": {"max_tool_calls": 20, "max_seconds": 300, "max_llm_calls": 15}
+  "limits": {"max_tool_calls": 20, "max_seconds": 300, "max_llm_calls": 15},
+  "normal": {
+    "ping_ms": 0.4, "dns_ms": 3, "alt_dns_ms": 2,
+    "lookup_ms": 4.0, "connect_ms": 5.1, "total_ms": 6.2
+  }
 }
 ```
 
 `round_id`는 시나리오와 무관한 난수다. Diagnoser 담당은 `netrunner/diagnoser.py`의 `diagnose(brief, tools) -> Diagnosis`를 구현하고, 클래스에 `model`과 `method` 속성을 둔다. 진단이 실패한 라운드도 그 모델의 실패로 집계하기 위해서다. 시간 한도는 심판이 잰 시간으로 검사한다.
+
+`normal`은 장애를 넣기 전 정상 상태에서 심판이 잰 값이다(#119). 정상 확인 직후 주입 전에, 진단기와 따로 연 도구 창구로 dig(기본·보조 DNS), curl(대상 URL), ping(DNS가 알려 준 주소, 5회)을 실행해 숫자만 넘긴다(`netrunner/normal_reading.py`). 다섯 방식이 모두 같은 값을 받아, 관측값이 평소보다 얼마나 늘었는지로 판단할 수 있게 하려는 것이다. 주입 전에 쟀으므로 장애 정보는 없다. 재지 못한 값은 `null`이다. 이 측정은 진단기의 검사 기록과 한도에 들어가지 않는다. 진입점은 실제 실험망(`docker`)에서만 켠다. 저장된 출력을 재생하는 `ReplayRunner`에서는 끄고 `normal`은 `null`이다.
 
 방식 B에서 `needs_curl_brief = True`인 진단기는 선택적으로 `curl_error`를 받는다. 심판은 증상 재현을 확인한 뒤 허용된 대상 URL에 curl을 한 번 실행한다. curl 오류 한 줄이 있으면 그 줄만, HTTP 4xx·5xx이면 상태 코드 한 줄을 제공한다. 오류가 없거나 검사를 실행할 수 없으면 필드를 생략한다. 이 입력 준비 단계는 진단기의 도구 호출 수나 근거 기록에 포함하지 않는다. 방식 B는 진단을 제출할 때 검사 참조를 붙이지 않는다.
 

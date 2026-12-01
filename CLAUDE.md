@@ -60,6 +60,7 @@ uv run ruff format
 - `glm_baseline.py`: 방식 B(`GlmBaselineDiagnoser`). 도구 없이 증상과 curl 오류만으로 답한다.
 - `diagnosis_response.py`: GLM 응답에서 JSON 객체 하나를 꺼낸다(코드 블록 등으로 감싼 응답 포함). B와 C 계열이 같이 쓴다.
 - `rule_diagnoser.py`: 방식 A 규칙 기준선(`RuleDiagnoser`, `run --diagnoser rules`). LLM 없이 도구 창구로 정해진 검사를 하고 if-else 규칙으로 장애 목록의 원인만 낸다. 규칙은 장애 정의와 개발용 장애로 정하고, 고정 세트 결과에 맞춰 고치지 않는다. 채점 신호(`faults.py`의 `signals`)를 가져다 쓰지 않는다.
+- `normal_reading.py`: 장애 주입 전 정상값(ping·DNS·HTTP 시간)을 재서 `RoundBrief.normal`로 넘긴다(#119). 다섯 방식이 같은 값을 받는다. 진입점이 실제 실험망에서만 켠다(`Referee(measure_normal=...)`). 출력 해석은 방식 A와 같은 `probe_output.py`를 쓴다.
 - `toolbox.py`: 심판이 라운드마다 만들어 Diagnoser에 넘기는 도구 창구. 인자·한도를 검사하고 실제 출력을 기록하며, 채점은 이 기록으로만 한다. 실험망 쪽은 `lab.py`의 `ProbeRunner.run_probe` 하나를 구현한다.
 - `faults.py`: 장애 16종의 단일 출처. 정답 라벨, 매개변수 범위, 관측 차단 여부, 근거 지지 판정용 신호를 가진다. 검증, 채점, 보고서가 모두 여기서 읽는다.
 - `validate.py`(제안 검사), `scoring.py`(채점), `report.py`(지표와 HTML): `referee.py`가 조립한다. 정확도 분모에는 증상이 재현된 뒤 진단기가 실패한 라운드(`진단 실패`)를 넣고, 실험망 쪽 무효 라운드는 뺀다(#83, #89).
@@ -70,7 +71,7 @@ uv run ruff format
 
 ### 지켜야 할 경계
 
-- Diagnoser에게는 `RoundBrief`(라운드 ID, URL, 증상, 한도)와 도구 창구만 넘긴다. 시나리오 ID, 장애, 주입 로그, 정답, `note`는 넘기지 않는다. `round_id`는 시나리오와 무관한 난수다.
+- Diagnoser에게는 `RoundBrief`(라운드 ID, URL, 증상, 한도, 주입 전에 잰 정상값)와 도구 창구만 넘긴다. 시나리오 ID, 장애, 주입 로그, 정답, `note`는 넘기지 않는다. `round_id`는 시나리오와 무관한 난수다.
 - 라운드가 무효여도 `reset`과 정상화 확인은 반드시 실행한다. 정상화가 확인되지 않으면 다음 라운드를 돌리지 않는다.
 - 실험망 함수가 예외를 내도 라운드 기록이 깨지지 않게 실패로 기록한다.
 - Breaker가 낸 시나리오는 `origin`을 항상 `breaker`로 바꿔 기록하고, 고정 세트(`fixed`) 라운드는 Breaker의 입력 기록에서 뺀다.

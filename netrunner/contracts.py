@@ -134,6 +134,23 @@ class Limits:
 
 
 @dataclass
+class NormalReading:
+    """장애를 넣기 전 정상 상태에서 심판이 잰 값(#119).
+
+    모든 방식이 같은 값을 받아, 관측값이 평소보다 얼마나 늘었는지로
+    판단할 수 있게 한다. 주입 전에 쟀으므로 장애 정보는 들어 있지 않다.
+    재지 못한 값은 None이다.
+    """
+
+    ping_ms: float | None = None  # ping 평균 왕복 시간
+    dns_ms: int | None = None  # 기본 DNS 질의 시간
+    alt_dns_ms: int | None = None  # 보조 DNS 질의 시간
+    lookup_ms: float | None = None  # 대상 URL 요청의 이름 확인 시간
+    connect_ms: float | None = None  # 대상 URL 요청의 TCP 연결까지 시간
+    total_ms: float | None = None  # 대상 URL 요청 전체 시간
+
+
+@dataclass
 class RoundBrief:
     """Diagnoser가 받는 전부. 시나리오 ID·장애·주입 로그·정답은 들어가지 않는다."""
 
@@ -141,6 +158,7 @@ class RoundBrief:
     target_url: str
     complaint: str
     limits: Limits = field(default_factory=Limits)
+    normal: NormalReading | None = None  # 진입점이 켰을 때만 심판이 잰다
 
 
 @dataclass

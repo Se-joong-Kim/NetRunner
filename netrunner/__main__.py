@@ -199,6 +199,7 @@ def cmd_run(args) -> int:
         LabInfo.load(args.lab),
         records_path=records_path,
         runner=lab if probes_from_lab else None,
+        measure_normal=probes_from_lab,
     )
     if names == [REPLAY]:
         records = run_fixed_rounds(
@@ -447,6 +448,7 @@ def cmd_match(args) -> int:
         info,
         records_path=records_path,
         runner=lab if args.impl in PROBES_FROM_LAB else None,
+        measure_normal=args.impl in PROBES_FROM_LAB,
     )
     records = referee.run_match(breaker, args.rounds)
 
