@@ -794,11 +794,27 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             curl = curl_call(scenario.target_url, "--max-time", str(max(15, curl_timeout)))
         else:
             curl = curl_call(scenario.target_url, *curl_timeout_args)
+        # N2 can drop the one request used to observe D1's NXDOMAIN symptom.
+        # Other affected checks either accept the transient network error or
+        # have independent confirmation; D4 uses repeated DNS timing samples.
+        curl_attempts = [curl]
+        if "N2" in co_ids and fault.id == "D1":
+            def matches_primary_symptom(result: dict) -> bool:
+                return result["exit_code"] == 6
+
+            while len(curl_attempts) < 4 and not matches_primary_symptom(curl_attempts[-1]):
+                curl_attempts.append(curl_call(scenario.target_url, *curl_timeout_args))
+            curl = next(
+                (result for result in curl_attempts if matches_primary_symptom(result)),
+                curl_attempts[-1],
+            )
         observations = {
             "dns": primary,
             "alt_dns": alternate,
             "curl": curl,
         }
+        if len(curl_attempts) > 1:
+            observations["curl_attempts"] = curl_attempts
         dns_ok = primary["exit_code"] == alternate["exit_code"] == 0
         alt_ok = _dns_has_answer(alternate["stdout"], self.config["web_ip"])
         parsed_url = urlsplit(scenario.target_url)
@@ -873,13 +889,51 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 and sum(samples) / len(samples) >= threshold
             )
         elif fault.id == "D4":
-            timed_dns = self._dns_timed(
-                self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout
-            )
-            alternate_timed_dns = self._dns_timed(
-                self.hosts["alt_dns"], domain, dns_timeout, dns_tries, dns_run_timeout
+            timed_dns_samples = [
+                self._dns_timed(
+                    self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout
+                )
+            ]
+            alternate_timed_dns_samples = [
+                self._dns_timed(
+                    self.hosts["alt_dns"], domain, dns_timeout, dns_tries, dns_run_timeout
+                )
+            ]
+            if "N2" in co_ids:
+                # A median across five timings suppresses occasional retries
+                # caused by N2 without treating a single fast/slow sample as
+                # representative of the DNS delay.
+                for _ in range(4):
+                    timed_dns_samples.append(
+                        self._dns_timed(
+                            self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout
+                        )
+                    )
+                    alternate_timed_dns_samples.append(
+                        self._dns_timed(
+                            self.hosts["alt_dns"], domain, dns_timeout, dns_tries, dns_run_timeout
+                        )
+                    )
+
+            def median_timed_result(samples: list[dict]) -> tuple[dict, int]:
+                successful = []
+                for result in samples:
+                    match = re.search(r"Query time: (\d+) msec", result["stdout"])
+                    if result["exit_code"] == 0 and match:
+                        successful.append((int(match.group(1)), result))
+                if not successful:
+                    return samples[-1], 0
+                result = sorted(successful, key=lambda item: item[0])[len(successful) // 2][1]
+                return result, len(successful)
+
+            timed_dns, timed_dns_successes = median_timed_result(timed_dns_samples)
+            alternate_timed_dns, alternate_timed_dns_successes = median_timed_result(
+                alternate_timed_dns_samples
             )
             observations.update(timed_dns=timed_dns, alternate_timed_dns=alternate_timed_dns)
+            if len(timed_dns_samples) > 1:
+                observations["timed_dns_samples"] = timed_dns_samples
+                observations["alternate_timed_dns_samples"] = alternate_timed_dns_samples
             match = re.search(r"Query time: (\d+) msec", timed_dns["stdout"])
             alternate_match = re.search(r"Query time: (\d+) msec", alternate_timed_dns["stdout"])
             delay = fault.params["delay_ms"]
@@ -887,9 +941,11 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 dns_ok
                 and alt_ok
                 and timed_dns["exit_code"] == 0
+                and timed_dns_successes >= (3 if "N2" in co_ids else 1)
                 and match is not None
                 and int(match.group(1)) >= delay * 0.75
                 and alternate_match is not None
+                and alternate_timed_dns_successes >= (3 if "N2" in co_ids else 1)
                 and (
                     int(alternate_match.group(1)) < delay * 0.5
                     if n1_delay_ms == 0
