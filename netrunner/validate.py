@@ -127,9 +127,7 @@ def observability(faults: list[Fault]) -> list[bool]:
     경로 장애는 ping·tracepath로 서버 IP에 직접 확인할 수 있으므로 가려지지 않는다.
     """
     return [
-        f.stage == "경로"
-        or not any(g.blocking and g.layer < f.layer for g in faults)
-        and not (f.id in {"H1", "H2"} and any(g.id in {"S1", "S2"} for g in faults))
+        f.stage == "경로" or not any(g.blocking and g.layer < f.layer for g in faults)
         for f in faults
     ]
 
