@@ -1,5 +1,6 @@
 import json
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -8,9 +9,11 @@ import pytest
 from netrunner import __main__ as cli
 from netrunner.contracts import (
     ContractError,
+    Diagnosis,
     Evidence,
     Finding,
     Limits,
+    NormalReading,
     ProbeResult,
     RoundBrief,
     Scenario,
@@ -82,13 +85,49 @@ def test_referee_scores_glm_diagnosis_using_toolbox_record(
     assert record["score"]["evidence"][0]["supported"] is True
     assert record["reset_verified"] is True
     assert record["diagnosis"]["llm_calls"] == len(checks) + 1
+    assert record["diagnosis"]["trace"] == record["probes"]
+    assert [p.probe_id for p in Diagnosis.from_dict(record["diagnosis"]).trace] == [
+        f"p{i}" for i in range(1, len(checks) + 1)
+    ]
+    assert record["llm_turns"] == [
+        *(
+            {"turn": i, "outcome": "check", "check": check, "probe_id": f"p{i}"}
+            for i, check in enumerate(checks, 1)
+        ),
+        {
+            "turn": len(checks) + 1,
+            "outcome": "findings",
+            "findings": [Finding(stage, cause).label],
+            "unknown_labels": 0,
+        },
+    ]
     last_prompt = model.call_args.kwargs["input"]
     assert "probe:p1" in last_prompt and outputs[0] in last_prompt
     assert "hidden-answer-note" not in last_prompt and "hidden-scenario" not in last_prompt
     first_prompt = model.call_args_list[0].kwargs["input"]
-    offered = set(json.loads(first_prompt.splitlines()[-1])["available_checks"])
-    expected = {"dns", "alt_dns", "http", "ping", "tracepath"}
+    payload = json.loads(first_prompt.splitlines()[-1])
+    offered = set(payload["available_checks"])
+    assert "normal" not in payload
+    expected = {"dns", "alt_dns", "http", "ping", "ping_large", "tracepath"}
     assert offered == (expected | {"capture"} if method == "C" else expected)
+
+
+@pytest.mark.parametrize("method", ["C", "C-1", "C-2"])
+def test_glm_passes_measured_normal_values_to_the_model(method):
+    diagnoser, model = model_with_responses({"findings": []}, method=method)
+    normal = NormalReading(ping_ms=0.12, dns_ms=0, total_ms=1.8)
+    lab = LabInfo.load(ROOT / "config/lab.json")
+    limits = Limits(max_tool_calls=0)
+    toolbox = Toolbox(None, lab, limits, frozenset())
+
+    diagnoser.diagnose(RoundBrief("r1", "http://shop.lab/", "접속 실패", limits, normal), toolbox)
+
+    prompt = model.call_args.kwargs["input"]
+    payload = json.loads(prompt.splitlines()[-1])
+    assert payload["normal"] == asdict(normal)
+    assert payload["observations"] == []
+    assert payload["valid_probe_refs"] == []
+    assert "그 차이를 원인 판단의 근거로 쓴다" in prompt
 
 
 @pytest.mark.parametrize("method", ["C", "C-2"])
@@ -179,6 +218,9 @@ def test_referee_rejects_model_capture_request_in_c1():
     assert record["status"] == "invalid"
     assert "허용되지 않은 검사" in record["invalid_reason"]
     assert record["reset_verified"]
+    assert [turn["turn"] for turn in record["llm_turns"]] == [1, 2]
+    assert all(turn["outcome"] == "invalid_response" for turn in record["llm_turns"])
+    assert all("허용되지 않은 검사" in turn["reason"] for turn in record["llm_turns"])
     assert model.call_count == 2
     runner.run_probe.assert_not_called()
 
@@ -251,6 +293,7 @@ def test_nonstandard_cause_retries_once_and_keeps_known_findings(
 def test_glm_can_use_path_capture_and_tls_checks_for_the_brief_target():
     diagnoser, _ = model_with_responses(
         {"check": "ping"},
+        {"check": "ping_large"},
         {"check": "tracepath"},
         {"check": "capture"},
         {"check": "tls"},
@@ -268,13 +311,16 @@ def test_glm_can_use_path_capture_and_tls_checks_for_the_brief_target():
     assert result.findings == [Finding("경로", "지연", [Evidence("probe:p1")])]
     assert [(p.tool, p.args) for p in toolbox.probes()] == [
         ("ping", {"host": "shop.lab"}),
+        ("ping", {"host": "shop.lab", "size": 1472}),
         ("tracepath", {"host": "shop.lab"}),
         ("capture", {"url": url}),
         ("openssl", {"host": "shop.lab", "port": 8443}),
     ]
 
 
-@pytest.mark.parametrize(("check", "allowed"), [("capture", {"ping"}), ("tls", {"openssl"})])
+@pytest.mark.parametrize(
+    ("check", "allowed"), [("capture", {"ping"}), ("tls", {"openssl"}), ("ping_large", {"curl"})]
+)
 def test_glm_rejects_checks_not_offered_for_the_round(check, allowed):
     diagnoser, _ = model_with_responses({"check": check}, {"check": check})
     runner = Mock()
@@ -376,6 +422,38 @@ def test_empty_result_after_normal_dns_prompts_for_remaining_http_check():
     assert result.findings[0].evidence[0].ref == "probe:p2"
     assert [call.args[0] for call in runner.run_probe.call_args_list] == ["dig", "curl"]
     assert "아직 실행하지 않은 검사" in model.call_args_list[2].kwargs["input"]
+
+
+def test_successful_http_with_unexplained_symptom_can_lead_to_paired_ping_checks():
+    finding = {"stage": "경로", "cause": "MTU 블랙홀", "evidence": ["probe:p2", "probe:p3"]}
+    diagnoser, model = model_with_responses(
+        {"check": "http"},
+        {"findings": []},
+        {"check": "ping"},
+        {"check": "ping_large"},
+        {"findings": [finding]},
+    )
+    runner = Mock()
+    runner.run_probe.side_effect = [
+        ProbeResult(True, "http_code=200"),
+        ProbeResult(True, "time=0.6 ms"),
+        ProbeResult(True, "100% packet loss"),
+    ]
+    limits = Limits()
+    lab = LabInfo.load(ROOT / "config/lab.json")
+    toolbox = Toolbox(runner, lab, limits, frozenset({"curl", "ping"}))
+
+    result = diagnoser.diagnose(
+        RoundBrief("r1", "http://shop.lab/", "접속이 불안정해요.", limits), toolbox
+    )
+
+    retry_prompt = model.call_args_list[2].kwargs["input"]
+    assert "HTTP 200은 해당 요청이 성공했다는 관측" in retry_prompt
+    assert "ping과 ping_large가 제공하는 결과를 비교" in retry_prompt
+    assert "정상 왕복 시간은 약 1ms" not in retry_prompt
+    assert json.loads(retry_prompt.splitlines()[-1])["available_checks"] == ["ping", "ping_large"]
+    assert [probe.args.get("size") for probe in toolbox.probes()] == [None, None, 1472]
+    assert result.findings == [Finding.from_dict(finding)]
 
 
 @pytest.mark.parametrize(("tool_limit", "expected_calls"), [(0, 1), (1, 2)])

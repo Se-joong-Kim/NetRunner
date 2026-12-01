@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 
 from .contracts import Limits, Probe, ProbeView
@@ -52,6 +53,7 @@ class Toolbox:
         # 채점 근거. Diagnoser가 고칠 수 없게 숨기고, 심판은 probes()로 사본을 읽는다.
         self._record: list[Probe] = []
         self._rejected: list[RejectedCall] = []
+        self._llm_turns: list[dict[str, object]] = []
 
     def specs(self) -> list[dict]:
         """이 라운드에 쓸 수 있는 도구의 LLM용 설명."""
@@ -64,6 +66,14 @@ class Toolbox:
     def rejected_calls(self) -> list[RejectedCall]:
         """거부된 호출 기록의 사본(심판용)."""
         return [replace(c) for c in self._rejected]
+
+    def record_llm_turn(self, outcome: str, **summary: object) -> None:
+        """진단기가 요약한 모델 응답을 검사 기록과 별도로 남긴다."""
+        self._llm_turns.append({"turn": len(self._llm_turns) + 1, "outcome": outcome, **summary})
+
+    def llm_turns(self) -> list[dict[str, object]]:
+        """라운드 기록에 쓸 진단기 응답 요약의 사본을 돌려준다."""
+        return deepcopy(self._llm_turns)
 
     def remaining(self) -> int:
         """남은 검사 횟수."""
