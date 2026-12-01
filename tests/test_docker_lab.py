@@ -81,6 +81,15 @@ def test_b1_injection_follows_tls_settings_but_precedes_tcp_filters():
     assert [fault.id for fault in order_faults_for_injection(faults)] == ["S1", "B1", "T2"]
 
 
+@pytest.mark.parametrize("dns_id", ["D1", "D2", "B2"])
+@pytest.mark.parametrize("path_id", ["D4", "N1", "N2"])
+def test_dns_configuration_is_verified_before_impairing_network(dns_id, path_id):
+    dns = FaultSpec(dns_id)
+    path = FaultSpec(path_id)
+    assert order_faults_for_injection([path, dns]) == [dns, path]
+    assert order_faults_for_injection([dns, path]) == [dns, path]
+
+
 def test_d2_allows_other_lab_hosts(monkeypatch):
     lab = DockerLab()
     calls = []
@@ -275,7 +284,7 @@ def test_d4_with_n2_uses_median_of_five_dns_timings(monkeypatch, tmp_path):
         timed_calls.append(server)
         return {
             "exit_code": 0,
-            "stdout": f"ANSWER: 1\nQuery time: {elapsed} msec",
+            "stdout": f"shop.lab. 0 IN A {lab.config['web_ip']}\n;; Query time: {elapsed} msec",
             "stderr": "",
         }
 
@@ -294,6 +303,91 @@ def test_d4_with_n2_uses_median_of_five_dns_timings(monkeypatch, tmp_path):
     assert "Query time: 5 msec" in result.observations["alternate_timed_dns"]["stdout"]
     assert len(result.observations["timed_dns_samples"]) == 5
     assert len(result.observations["alternate_timed_dns_samples"]) == 5
+
+
+@pytest.mark.parametrize(
+    ("with_b2", "answer", "expected"),
+    [
+        (False, "web", True),
+        (False, None, False),
+        (False, "block_page", False),
+        (True, "web", False),
+        (True, "block_page", True),
+    ],
+)
+def test_d4_requires_expected_address_in_timed_answer(
+    monkeypatch, tmp_path, with_b2, answer, expected
+):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/first_integration/r1_dns_old_ip.scenario.json")
+    )
+    scenario.faults = [FaultSpec("D4", {"delay_ms": 100})]
+    primary = lab.hosts["dns"]
+    web_ip = lab.config["web_ip"]
+    block_ip = lab.hosts["block_page"]
+    co_faults = (FaultSpec("B2", {"block_ip": block_ip}),) if with_b2 else ()
+    pcap = tmp_path / "d4.pcap"
+    pcap.touch()
+    monkeypatch.setattr(
+        lab,
+        "_dns",
+        lambda server, *args: {
+            "exit_code": 0,
+            "stdout": block_ip if with_b2 and server == primary else web_ip,
+        },
+    )
+
+    def timed_dns(server, *args):
+        if server == primary and answer is None:
+            return {"exit_code": 0, "stdout": "status: NXDOMAIN\n;; Query time: 100 msec"}
+        ip = block_ip if server == primary and answer == "block_page" else web_ip
+        elapsed = 100 if server == primary else 1
+        return {"exit_code": 0, "stdout": f"shop.lab. 0 IN A {ip}\n;; Query time: {elapsed} msec"}
+
+    monkeypatch.setattr(lab, "_dns_timed", timed_dns)
+    monkeypatch.setattr(lab, "_curl", lambda *a, **kw: {"exit_code": 0, "stdout": "200"})
+    monkeypatch.setattr(
+        lab, "_capture", lambda *a: ({"exit_code": 0, "packets": 1, "stdout": ""}, str(pcap))
+    )
+    assert lab.verify_symptom(scenario, co_faults=co_faults).ok is expected
+
+
+@pytest.mark.parametrize(
+    ("configured", "transmitted", "loss", "expected"),
+    [(30, 100, 1, False), (30, 100, 28, True), (30, 100, 80, False), (1, 900, 0.5, True)],
+)
+def test_n2_checks_measured_loss_against_configured_rate(
+    monkeypatch, tmp_path, configured, transmitted, loss, expected
+):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/first_integration/r1_dns_old_ip.scenario.json")
+    )
+    scenario.faults = [FaultSpec("N2", {"loss_pct": configured})]
+    pcap = tmp_path / "n2.pcap"
+    pcap.touch()
+    monkeypatch.setattr(lab, "_dns", lambda *a: {"exit_code": 0, "stdout": lab.config["web_ip"]})
+    monkeypatch.setattr(lab, "_curl", lambda *a: {"exit_code": 0, "stdout": "200"})
+    monkeypatch.setattr(
+        lab, "_capture", lambda *a: ({"exit_code": 0, "packets": 1, "stdout": ""}, str(pcap))
+    )
+
+    def ping(service, command, *args, timeout):
+        assert service == "client" and command == "ping"
+        assert int(args[args.index("-c") + 1]) == transmitted
+        assert timeout > int(args[args.index("-w") + 1])
+        received = transmitted - round(transmitted * loss / 100)
+        return {
+            "exit_code": 0,
+            "stdout": f"{transmitted} packets transmitted, {received} packets received, "
+            f"{int(loss)}% packet loss",
+        }
+
+    monkeypatch.setattr(lab, "_run", ping)
+    result = lab.verify_symptom(scenario)
+    assert result.ok is expected
+    assert len(result.observations["ping_samples"]) == 1
 
 
 def test_capture_probe_returns_record(monkeypatch):
@@ -388,8 +482,9 @@ def test_n4_keeps_load_active_after_symptom_verification(monkeypatch, tmp_path):
         (28, "target_syn", False),
     ],
 )
+@pytest.mark.parametrize("with_b1", [False, True])
 def test_https_b2_requires_refusal_from_blockpage(
-    monkeypatch, tmp_path, blocked_exit, packet, expected
+    monkeypatch, tmp_path, blocked_exit, packet, expected, with_b1
 ):
     lab = DockerLab()
     scenario = Scenario.from_dict(
@@ -413,7 +508,7 @@ def test_https_b2_requires_refusal_from_blockpage(
     monkeypatch.setattr(
         lab,
         "_dns",
-        lambda server, domain, timeout=2: {
+        lambda server, *a: {
             "exit_code": 0,
             "stdout": block_ip if server == lab.hosts["dns"] else lab.config["web_ip"],
         },
@@ -421,7 +516,7 @@ def test_https_b2_requires_refusal_from_blockpage(
     monkeypatch.setattr(
         lab,
         "_curl",
-        lambda *a: {"exit_code": blocked_exit, "stdout": "", "stderr": ""},
+        lambda *a, **kw: {"exit_code": blocked_exit, "stdout": "", "stderr": ""},
     )
     monkeypatch.setattr(
         lab,
@@ -435,13 +530,14 @@ def test_https_b2_requires_refusal_from_blockpage(
     monkeypatch.setattr(
         lab,
         "_capture",
-        lambda url: (
+        lambda *a: (
             {"exit_code": 0, "packets": 1, "stdout": packet_output},
             str(pcap),
         ),
     )
 
-    result = lab.verify_symptom(scenario)
+    co_faults = (FaultSpec("B1", {"domain": scenario.domain}),) if with_b1 else ()
+    result = lab.verify_symptom(scenario, co_faults=co_faults)
 
     assert result.ok is expected, result.observations
 
@@ -460,7 +556,11 @@ def test_capture_numbers_packets_and_always_cleans_up(monkeypatch, tmp_path):
     def run(service, *args, **kwargs):
         calls.append(args)
         if args[:2] == ("sh", "-c"):
-            return {"exit_code": 0, "stdout": "    1 packet one\n    2 packet two\n", "stderr": ""}
+            return {
+                "exit_code": 0,
+                "stdout": "netrunner-capture-v2\n    1 packet one\n    2 packet two\n",
+                "stderr": "",
+            }
         return {"exit_code": 0}
 
     monkeypatch.setattr(lab, "_run", run)
@@ -477,10 +577,26 @@ def test_capture_numbers_packets_and_always_cleans_up(monkeypatch, tmp_path):
 def test_capture_copy_failure_is_reported(monkeypatch, tmp_path):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     lab = DockerLab()
-    monkeypatch.setattr(lab, "_run", lambda *a, **kw: {"exit_code": 0, "stdout": "", "stderr": ""})
+    monkeypatch.setattr(
+        lab,
+        "_run",
+        lambda *a, **kw: {"exit_code": 0, "stdout": "netrunner-capture-v2\n", "stderr": ""},
+    )
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a[0], 1))
     result, path = lab._capture("http://shop.lab/")
     assert result["exit_code"] == 1
+    assert not Path(path).exists()
+
+
+def test_capture_rejects_an_old_image(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    lab = DockerLab()
+    monkeypatch.setattr(
+        lab, "_run", lambda *a, **kw: {"exit_code": 0, "stdout": "    1 packet\n", "stderr": ""}
+    )
+    result, path = lab._capture("http://shop.lab/")
+    assert result["exit_code"] == 1
+    assert "이미지를 다시 빌드" in result["stderr"]
     assert not Path(path).exists()
 
 
@@ -511,6 +627,31 @@ def test_lab_check_recovers_dirty_start(monkeypatch, tmp_path):
     assert cmd_lab_check(args) == 0
     steps = json.loads(next(tmp_path.glob("*.jsonl")).read_text())["steps"]
     assert not steps["health_check_initial"]["ok"] and steps["health_check"]["ok"]
+
+
+def test_lab_check_records_injection_and_reset_exceptions(monkeypatch, tmp_path):
+    scenario_dir = tmp_path / "input"
+    scenario_dir.mkdir()
+    source = ROOT / "fixtures/first_integration/r2_tcp_refused.scenario.json"
+    (scenario_dir / source.name).write_text(source.read_text())
+
+    class FakeLab:
+        def health_check(self, url):
+            return LabResult(True)
+
+        def inject(self, fault):
+            raise RuntimeError("injection failed")
+
+        def reset(self):
+            raise OSError("reset failed")
+
+    monkeypatch.setattr("netrunner.__main__.DockerLab", lambda *a: FakeLab())
+    args = SimpleNamespace(lab=ROOT / "config/lab.json", dir=scenario_dir, out=tmp_path, repeat=1)
+    assert cmd_lab_check(args) == 1
+    steps = json.loads(next(tmp_path.glob("*.jsonl")).read_text())["steps"]
+    assert steps["error"] == {"ok": False, "detail": "RuntimeError: injection failed"}
+    assert steps["reset"] == {"ok": False, "detail": "OSError: reset failed"}
+    assert steps["health_check_after"]["ok"]
 
 
 def test_validate_combo_observability_handles_path_and_https_masking():

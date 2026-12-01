@@ -45,6 +45,14 @@ def _dns_has_answer(output: str, expected_ip: str) -> bool:
     return False
 
 
+def _has_https_reset_from(output: str, expected_ip: str) -> bool:
+    """대상 IP의 HTTPS 포트에서 보낸 TCP reset만 확인한다."""
+    return any(
+        line.rsplit("IP ", 1)[-1].startswith(f"{expected_ip}.443 >") and "Flags [R" in line
+        for line in output.splitlines()
+    )
+
+
 def compose_files(windows: bool) -> list[Path]:
     """실험망 compose 파일 목록. Windows에서는 덮어쓰기 파일을 뒤에 붙인다."""
     return [COMPOSE_FILE, WINDOWS_OVERRIDE] if windows else [COMPOSE_FILE]
@@ -663,13 +671,18 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 str(timeout),
                 str(attempts),
                 resolve,
-                timeout=max(15, min(35, timeout * attempts + 5)),
+                timeout=max(15, timeout * attempts + 8),
             )
         finally:
             stopped = self._run("client", "sh", "/stop-capture.sh", timeout=10)
         result["cleanup"] = stopped
         if stopped["exit_code"] != 0:
             result["exit_code"] = 1
+        if result["exit_code"] == 0:
+            version, _, result["stdout"] = result["stdout"].partition("\n")
+            if version != "netrunner-capture-v2":
+                result["exit_code"] = 1
+                result["stderr"] += " 캡처 스크립트 버전 불일치: 실험망 이미지를 다시 빌드하세요"
         if result["exit_code"] == 0:
             files = [arg for f in compose_files(IS_WINDOWS) for arg in ("-f", str(f))]
             cmd = ["docker", "compose", *files, "exec", "-T", "client", "cat", path]
@@ -754,24 +767,19 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             (item.params.get("delay_ms", 0) for item in co_faults if item.id == "D4"),
             default=0,
         )
-        dns_timeout = max(
-            5 if fault.id == "D4" else 2,
-            math.ceil((n1_delay_ms + d4_delay_ms) / 1000) + 3,
-        )
+        dns_timeout = 5 if fault.id == "D4" else 2
+        if co_faults:
+            dns_timeout = max(dns_timeout, math.ceil((n1_delay_ms + d4_delay_ms) / 1000) + 3)
         dns_tries = 10 if "N2" in co_ids else 3
         curl_timeout = max(
             5,
             math.ceil((5 * n1_delay_ms + d4_delay_ms) / 1000) + 5,
         )
-        curl_run_timeout = (
-            min(10, curl_timeout + 2)
-            if "N2" in co_ids
-            else min(25, curl_timeout + 5)
-            if co_faults
-            else 20
-        )
+        if fault.id == "H1":
+            curl_timeout = max(15, curl_timeout)
+        curl_run_timeout = max(20, curl_timeout + 5)
         curl_timeout_args = ["--max-time", str(curl_timeout)] if co_faults else []
-        dns_run_timeout = min(32, max(20, dns_timeout * dns_tries + 2))
+        dns_run_timeout = max(20, dns_timeout * dns_tries + 5)
         primary = (
             self._dns(self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout)
             if co_faults
@@ -791,7 +799,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
         # H1 is often checked beside D4/N1, where DNS takes longer than curl's
         # default deadline even though the HTTP symptom is reachable.
         if fault.id == "H1":
-            curl = curl_call(scenario.target_url, "--max-time", str(max(15, curl_timeout)))
+            curl = curl_call(scenario.target_url, "--max-time", str(curl_timeout))
         else:
             curl = curl_call(scenario.target_url, *curl_timeout_args)
         # N2 can drop the one request used to observe D1's NXDOMAIN symptom.
@@ -890,6 +898,10 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 and sum(samples) / len(samples) >= threshold
             )
         elif fault.id == "D4":
+            expected_primary_ip = next(
+                (item.params["block_ip"] for item in co_faults if item.id == "B2"),
+                self.config["web_ip"],
+            )
             timed_dns_samples = [
                 self._dns_timed(self.hosts["dns"], domain, dns_timeout, dns_tries, dns_run_timeout)
             ]
@@ -914,20 +926,23 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                         )
                     )
 
-            def median_timed_result(samples: list[dict]) -> tuple[dict, int]:
+            def median_timed_result(samples: list[dict], expected_ip: str) -> tuple[dict, int]:
                 successful = []
                 for result in samples:
                     match = re.search(r"Query time: (\d+) msec", result["stdout"])
-                    if result["exit_code"] == 0 and match:
+                    answers = re.findall(r"(?m)^\S+\s+\d+\s+IN\s+A\s+(\S+)\s*$", result["stdout"])
+                    if result["exit_code"] == 0 and match and expected_ip in answers:
                         successful.append((int(match.group(1)), result))
                 if not successful:
                     return samples[-1], 0
                 result = sorted(successful, key=lambda item: item[0])[len(successful) // 2][1]
                 return result, len(successful)
 
-            timed_dns, timed_dns_successes = median_timed_result(timed_dns_samples)
+            timed_dns, timed_dns_successes = median_timed_result(
+                timed_dns_samples, expected_primary_ip
+            )
             alternate_timed_dns, alternate_timed_dns_successes = median_timed_result(
-                alternate_timed_dns_samples
+                alternate_timed_dns_samples, self.config["web_ip"]
             )
             observations.update(timed_dns=timed_dns, alternate_timed_dns=alternate_timed_dns)
             if len(timed_dns_samples) > 1:
@@ -939,7 +954,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             ok = (
                 dns_ok
                 and alt_ok
-                and timed_dns["exit_code"] == 0
+                and _dns_has_answer(primary["stdout"], expected_primary_ip)
                 and timed_dns_successes >= (3 if "N2" in co_ids else 1)
                 and match is not None
                 and int(match.group(1)) >= delay * 0.75
@@ -988,7 +1003,10 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             )
         elif fault.id == "N2":
             samples = []
-            sample_count = 300 if fault.params["loss_pct"] <= 5 else 100
+            loss_pct = fault.params["loss_pct"]
+            # 저손실에서도 정상 표본에 손실이 하나도 없을 확률을 낮춘다.
+            sample_count = max(300, math.ceil(900 / loss_pct)) if loss_pct <= 5 else 100
+            ping_deadline = math.ceil(sample_count * 0.05) + 5
             for _ in range(3):
                 ping = self._run(
                     "client",
@@ -999,14 +1017,25 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                     "0.05",
                     "-W",
                     "3",
+                    "-w",
+                    str(ping_deadline),
                     self.config["web_ip"],
+                    timeout=ping_deadline + 5,
                 )
                 samples.append(ping)
-                match = re.search(r"(\d+(?:\.\d+)?)% packet loss", ping["stdout"])
-                if ping["exit_code"] == 0 and match and float(match.group(1)) > 0:
+                match = re.search(
+                    r"(?m)^(\d+) packets transmitted, (\d+)(?: packets)? received,",
+                    ping["stdout"],
+                )
+                if ping["exit_code"] in (0, 1) and match and int(match.group(1)) == sample_count:
+                    observed = 100 * (sample_count - int(match.group(2))) / sample_count
                     break
+            else:
+                observed = 0
             observations["ping_samples"] = samples
-            ok = bool(match and float(match.group(1)) > 0 and ping["exit_code"] == 0)
+            # 한 표본의 손실률을 설정값과 비교한다. 반올림과 표본 오차를 허용한다.
+            margin = 4 * math.sqrt(loss_pct * (100 - loss_pct) / sample_count) + 100 / sample_count
+            ok = 0 < observed < 100 and abs(observed - loss_pct) <= margin
         elif fault.id == "N4":
             load_stop = self._stop_load()
             baseline = self._run(
@@ -1231,7 +1260,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
 
             def block_page_matches(result: dict) -> bool:
                 if urlsplit(scenario.target_url).scheme == "https":
-                    return "B1" in co_ids or result["exit_code"] == 7
+                    return result["exit_code"] == 7
                 return (
                     result["exit_code"] == 0
                     and result["stdout"].splitlines()[-1:] == ["200"]
@@ -1239,7 +1268,7 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
                 )
 
             block_page_attempts = [request_block_page()]
-            if "N2" in co_ids and "B1" not in co_ids:
+            if "N2" in co_ids:
                 while len(block_page_attempts) < 4 and not block_page_matches(
                     block_page_attempts[-1]
                 ):
@@ -1278,17 +1307,12 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
         observations.update(capture=capture, pcap=path)
         if fault.id == "T1":
             ok = ok and "Flags [S]" in capture["stdout"] and "Flags [R" not in capture["stdout"]
-        elif (fault.id == "B1" and "N2" not in co_ids) or fault.id == "T2":
+        elif fault.id == "T2":
             ok = ok and "Flags [R" in capture["stdout"]
+        elif fault.id == "B1":
+            ok = ok and _has_https_reset_from(capture["stdout"], self.config["web_ip"])
         elif fault.id == "B2" and urlsplit(scenario.target_url).scheme == "https":
-            if "B1" in co_ids:
-                ok = ok and "Flags [R" in capture["stdout"]
-            else:
-                ok = ok and any(
-                    line.rsplit("IP ", 1)[-1].startswith(f"{fault.params['block_ip']}.443 >")
-                    and "Flags [R" in line
-                    for line in capture["stdout"].splitlines()
-                )
+            ok = ok and _has_https_reset_from(capture["stdout"], fault.params["block_ip"])
         ok = ok and capture["exit_code"] == 0 and capture["packets"] > 0 and Path(path).is_file()
         return LabResult(ok, f"{fault.id} 증상 {'재현' if ok else '확인 실패'}", observations)
 

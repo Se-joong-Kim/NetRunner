@@ -13,8 +13,8 @@ from .contracts import FaultSpec, LabResult, Probe, ProbeResult, Scenario
 
 
 def order_faults_for_injection(faults: list[FaultSpec]) -> list[FaultSpec]:
-    """B1은 서버 설정 뒤, T1/T2는 모든 장애 뒤에 주입한다."""
-    priority = {"B1": 1, "T1": 2, "T2": 2}
+    """DNS 설정 확인을 지연·손실보다 먼저 하고, B1과 TCP 필터는 마지막에 건다."""
+    priority = {"D1": -1, "D2": -1, "B2": -1, "B1": 1, "T1": 2, "T2": 2}
     return sorted(faults, key=lambda fault: priority.get(fault.id, 0))
 
 
