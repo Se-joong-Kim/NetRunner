@@ -194,6 +194,108 @@ def test_probe_commands_and_failures(monkeypatch):
     assert not lab.run_probe("curl", {"url": "http://shop.lab/"}).ok
 
 
+def test_d1_with_n2_retries_until_nxdomain_is_observed(monkeypatch, tmp_path):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/first_integration/r1_dns_old_ip.scenario.json")
+    )
+    scenario.faults = [FaultSpec("D1", {"domain": scenario.domain})]
+    pcap = tmp_path / "d1.pcap"
+    pcap.touch()
+    responses = iter(
+        [
+            {"exit_code": 28, "stdout": "", "stderr": "Operation timed out"},
+            {"exit_code": 6, "stdout": "", "stderr": "Could not resolve host"},
+        ]
+    )
+    curl_calls = []
+
+    monkeypatch.setattr(
+        lab,
+        "_dns",
+        lambda *args, **kwargs: {
+            "exit_code": 0,
+            "stdout": lab.config["web_ip"],
+            "stderr": "",
+        },
+    )
+    monkeypatch.setattr(
+        lab, "_curl", lambda *args, **kwargs: curl_calls.append(args) or next(responses)
+    )
+    monkeypatch.setattr(
+        lab,
+        "_run",
+        lambda *args, **kwargs: {
+            "exit_code": 0,
+            "stdout": "status: NXDOMAIN",
+            "stderr": "",
+        },
+    )
+    monkeypatch.setattr(
+        lab,
+        "_capture",
+        lambda *args: ({"exit_code": 0, "packets": 1, "stdout": "#1 packet"}, str(pcap)),
+    )
+
+    result = lab.verify_symptom(scenario, co_faults=(FaultSpec("N2", {"loss_pct": 10}),))
+
+    assert result.ok, result.observations
+    assert len(curl_calls) == 2
+    assert [attempt["exit_code"] for attempt in result.observations["curl_attempts"]] == [28, 6]
+
+
+def test_d4_with_n2_uses_median_of_five_dns_timings(monkeypatch, tmp_path):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/first_integration/r1_dns_old_ip.scenario.json")
+    )
+    scenario.faults = [FaultSpec("D4", {"domain": scenario.domain, "delay_ms": 100})]
+    pcap = tmp_path / "d4.pcap"
+    pcap.touch()
+    alternate_timings = iter([3, 4, 900, 5, 6])
+    timed_calls = []
+
+    monkeypatch.setattr(
+        lab,
+        "_dns",
+        lambda *args, **kwargs: {
+            "exit_code": 0,
+            "stdout": lab.config["web_ip"],
+            "stderr": "",
+        },
+    )
+    monkeypatch.setattr(
+        lab,
+        "_curl",
+        lambda *args, **kwargs: {"exit_code": 0, "stdout": "200 0 0 0", "stderr": ""},
+    )
+
+    def timed_dns(server, *args, **kwargs):
+        elapsed = 100 if server == lab.hosts["dns"] else next(alternate_timings)
+        timed_calls.append(server)
+        return {
+            "exit_code": 0,
+            "stdout": f"ANSWER: 1\nQuery time: {elapsed} msec",
+            "stderr": "",
+        }
+
+    monkeypatch.setattr(lab, "_dns_timed", timed_dns)
+    monkeypatch.setattr(
+        lab,
+        "_capture",
+        lambda *args: ({"exit_code": 0, "packets": 1, "stdout": "#1 packet"}, str(pcap)),
+    )
+
+    result = lab.verify_symptom(scenario, co_faults=(FaultSpec("N2", {"loss_pct": 10}),))
+
+    assert result.ok, result.observations
+    assert len(timed_calls) == 10
+    assert "Query time: 100 msec" in result.observations["timed_dns"]["stdout"]
+    assert "Query time: 5 msec" in result.observations["alternate_timed_dns"]["stdout"]
+    assert len(result.observations["timed_dns_samples"]) == 5
+    assert len(result.observations["alternate_timed_dns_samples"]) == 5
+
+
 def test_capture_probe_returns_record(monkeypatch):
     lab = DockerLab()
     monkeypatch.setattr(
