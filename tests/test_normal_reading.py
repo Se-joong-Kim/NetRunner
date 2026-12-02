@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from netrunner import normal_reading
 from netrunner.contracts import Diagnosis, Limits, NormalReading, RoundBrief, Scenario
 from netrunner.faults import FAULTS
 from netrunner.lab import MockLab
@@ -125,6 +126,48 @@ def test_referee_measures_normal_before_injection_and_passes_it_in_the_brief():
     assert record["score"]["tool_calls"] == 0
 
 
+def test_referee_keeps_the_normal_measurement_in_a_referee_only_record():
+    events: list[str] = []
+    record = referee(events, SeeBrief(), measure_normal=True).run_round(SCENARIO)
+    check = record["normal_check"]
+    assert [p["tool"] for p in check["probes"]] == ["dig", "dig", "curl", "ping"]
+    assert check["rejected_calls"] == []
+    assert check["error"] is None
+
+
+class PingFails(EventRunner):
+    def run_probe(self, tool, args):
+        if tool == "ping":
+            raise OSError("ping 실행 실패")
+        return super().run_probe(tool, args)
+
+
+def test_referee_records_rejected_normal_probes_and_still_scores():
+    events: list[str] = []
+    diagnoser = SeeBrief()
+    ref = referee(events, diagnoser, measure_normal=True)
+    ref.runner = PingFails(events)
+    record = ref.run_round(SCENARIO)
+    assert record["status"] == "scored", record["invalid_reason"]
+    assert diagnoser.brief.normal.ping_ms is None
+    rejected = record["normal_check"]["rejected_calls"]
+    assert [c["tool"] for c in rejected] == ["ping"]
+    assert "OSError" in rejected[0]["reason"]
+
+
+def test_referee_records_why_the_normal_measurement_failed(monkeypatch):
+    def broken(tools, url):
+        raise RuntimeError("측정 중 오류")
+
+    monkeypatch.setattr(normal_reading, "measure_normal", broken)
+    events: list[str] = []
+    diagnoser = SeeBrief()
+    record = referee(events, diagnoser, measure_normal=True).run_round(SCENARIO)
+    assert record["status"] == "scored", record["invalid_reason"]
+    assert diagnoser.brief.normal is None
+    assert record["normal_check"]["error"] == "RuntimeError: 측정 중 오류"
+
+
 def test_referee_skips_normal_measurement_unless_enabled():
     events: list[str] = []
     diagnoser = SeeBrief()
@@ -132,6 +175,12 @@ def test_referee_skips_normal_measurement_unless_enabled():
     assert record["status"] == "scored", record["invalid_reason"]
     assert diagnoser.brief.normal is None
     assert not [e for e in events if e.startswith("probe:")]
+    assert record["normal_check"] is None
+
+
+def test_round_record_always_has_llm_turns():
+    record = referee([], SeeBrief(), measure_normal=False).run_round(SCENARIO)
+    assert record["llm_turns"] == []
 
 
 # --- 방식 A: 정상값 대비 증가로 판정

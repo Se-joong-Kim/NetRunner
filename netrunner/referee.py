@@ -13,7 +13,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import SCHEMA_VERSION
+from . import SCHEMA_VERSION, normal_reading
 from .breaker import Breaker, BreakerError
 from .contracts import (
     BaselineBrief,
@@ -29,7 +29,6 @@ from .contracts import (
 )
 from .diagnoser import Diagnoser
 from .lab import Lab, ProbeRunner, order_faults_for_injection
-from .normal_reading import NORMAL_TOOLS, measure_normal
 from .records import ensure_private_dir, open_private
 from .scoring import score
 from .toolbox import Toolbox
@@ -88,6 +87,10 @@ class Referee:
             # 도구 창구가 기록한 실제 검사(채점 근거)와 거부된 호출
             "probes": [],
             "rejected_calls": [],
+            # 진단기가 남긴 모델 응답 요약. 진단기의 자기 보고라 채점에 쓰지 않는다.
+            "llm_turns": [],
+            # 주입 전 정상값 측정의 검사·거부·오류(심판 전용). 재지 않으면 None.
+            "normal_check": None,
             # 검사 출력을 낸 쪽. ReplayRunner면 저장된 출력을 재생한 것이다.
             "probe_runner": type(self.runner).__name__ if scenario and self.runner else None,
             "score": None,
@@ -131,7 +134,7 @@ class Referee:
                 step("reset", self.lab.reset)
                 if not step("health_check", self.lab.health_check, scenario.target_url):
                     return end(Status.INVALID, "라운드 시작 전 실험망이 정상이 아님")
-            normal = self._normal_reading(scenario.target_url)
+            normal = self._normal_reading(scenario.target_url, rec)
 
             # 3. 주입과 재현 확인
             for f in order_faults_for_injection(scenario.faults):
@@ -169,8 +172,7 @@ class Referee:
                 toolbox.close()
                 rec["probes"] = [asdict(p) for p in toolbox.probes()]
                 rec["rejected_calls"] = [asdict(c) for c in toolbox.rejected_calls()]
-                if turns := toolbox.llm_turns():
-                    rec["llm_turns"] = turns
+                rec["llm_turns"] = toolbox.llm_turns()
             elapsed = time.monotonic() - t0
             if diagnosis.round_id != round_id:
                 return end(Status.INVALID, "진단의 round_id가 brief와 다름")
@@ -197,17 +199,28 @@ class Referee:
             rec["finished_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self._append(rec)
 
-    def _normal_reading(self, url: str) -> NormalReading | None:
-        """주입 전 정상값을 진단기와 따로 연 창구로 잰다. 끄면 None."""
+    def _normal_reading(self, url: str, rec: dict) -> NormalReading | None:
+        """주입 전 정상값을 진단기와 따로 연 창구로 잰다. 끄면 None.
+
+        측정의 검사·거부·오류는 rec["normal_check"]에 남긴다. 측정이
+        실패해도 라운드는 무효로 만들지 않고 값 없이 넘긴다.
+        """
         if not self.measure_normal or self.runner is None:
             return None
-        tools = Toolbox(self.runner, self.lab_info, self.limits, NORMAL_TOOLS)
+        check: dict = {"probes": [], "rejected_calls": [], "error": None}
+        rec["normal_check"] = check
+        tools = None
         try:
-            return measure_normal(tools, url)
-        except Exception:  # 측정 실패는 라운드를 무효로 만들지 않고 값 없이 넘긴다
+            tools = Toolbox(self.runner, self.lab_info, self.limits, normal_reading.NORMAL_TOOLS)
+            return normal_reading.measure_normal(tools, url)
+        except Exception as e:
+            check["error"] = f"{type(e).__name__}: {e}"
             return None
         finally:
-            tools.close()
+            if tools is not None:
+                tools.close()
+                check["probes"] = [asdict(p) for p in tools.probes()]
+                check["rejected_calls"] = [asdict(c) for c in tools.rejected_calls()]
 
     def _baseline_curl_error(self, url: str) -> str | None:
         """방식 B의 입력 준비용 curl 한 번에서 오류 한 줄을 골라낸다."""
