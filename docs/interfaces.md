@@ -84,7 +84,7 @@ python -m pytest tests                          # 심판 테스트
 
 `round_id`는 시나리오와 무관한 난수다. Diagnoser 담당은 `netrunner/diagnoser.py`의 `diagnose(brief, tools) -> Diagnosis`를 구현하고, 클래스에 `model`과 `method` 속성을 둔다. 진단이 실패한 라운드도 그 모델의 실패로 집계하기 위해서다. 시간 한도는 심판이 잰 시간으로 검사한다.
 
-`normal`은 장애를 넣기 전 정상 상태에서 심판이 잰 값이다(#119). 정상 확인 직후 주입 전에, 진단기와 따로 연 도구 창구로 dig(기본·보조 DNS), curl(대상 URL), ping(DNS가 알려 준 주소, 5회)을 실행해 숫자만 넘긴다(`netrunner/normal_reading.py`). 다섯 방식이 모두 같은 값을 받아, 관측값이 평소보다 얼마나 늘었는지로 판단할 수 있게 하려는 것이다. 주입 전에 쟀으므로 장애 정보는 없다. 재지 못한 값은 `null`이다. 이 측정은 진단기의 검사 기록과 한도에 들어가지 않는다. 진입점은 실제 실험망(`docker`)에서만 켠다. 저장된 출력을 재생하는 `ReplayRunner`에서는 끄고 `normal`은 `null`이다.
+`normal`은 장애를 넣기 전 정상 상태에서 심판이 잰 값이다(#119). 정상 확인 직후 주입 전에, 진단기와 따로 연 도구 창구로 dig(기본·보조 DNS), curl(대상 URL), ping(DNS가 알려 준 주소, 5회)을 실행해 숫자만 넘긴다(`netrunner/normal_reading.py`). 다섯 방식이 모두 같은 항목을 같은 절차로 받아, 관측값이 평소보다 얼마나 늘었는지로 판단할 수 있게 하려는 것이다. 값은 라운드마다 따로 재므로 같은 시나리오라도 방식마다 조금씩 다를 수 있다(#129). 주입 전에 쟀으므로 장애 정보는 없다. 재지 못한 값은 `null`이다. 이 측정은 진단기의 검사 기록과 한도에 들어가지 않는다. 진입점은 실제 실험망(`docker`)에서만 켠다. 저장된 출력을 재생하는 `ReplayRunner`에서는 끄고 `normal`은 `null`이다.
 
 방식 B에서 `needs_curl_brief = True`인 진단기는 선택적으로 `curl_error`를 받는다. 심판은 증상 재현을 확인한 뒤 허용된 대상 URL에 curl을 한 번 실행한다. curl 오류 한 줄이 있으면 그 줄만, HTTP 4xx·5xx이면 상태 코드 한 줄을 제공한다. 오류가 없거나 검사를 실행할 수 없으면 필드를 생략한다. 이 입력 준비 단계는 진단기의 도구 호출 수나 근거 기록에 포함하지 않는다. 방식 B는 진단을 제출할 때 검사 참조를 붙이지 않는다.
 
@@ -187,6 +187,11 @@ Diagnoser는 검사를 **심판이 라운드마다 만들어 넘기는 도구 �
 
 심판은 라운드마다 JSON 한 줄을 남긴다. Breaker가 유효한 제안을 내지 못해 라운드가 시작되지 않은 경우(`proposal_failed`)도 같은 키를 가진 한 줄을 남긴다. 모든 키는 처음부터 있고, 값이 없으면 `null`이나 빈 목록이다.
 
+다음 두 키는 심판만 읽는다. 채점과 Breaker 피드백에 쓰지 않는다.
+
+- `normal_check`: 주입 전 정상값 측정(3절 `normal`)의 기록이다. `probes`(실행한 검사와 원본 출력), `rejected_calls`(거부된 검사와 이유), `error`(측정 중 예외. 없으면 `null`)를 담는다. 정상값을 재지 않은 라운드는 `null`이다. 측정이 실패해도 라운드는 무효가 되지 않고 `brief.normal`의 해당 값이 `null`이 된다.
+- `llm_turns`: GLM 방식이 도구 창구에 남긴 모델 응답 요약(차례, 결과 종류, 고른 검사 등)이다. 진단기가 스스로 적은 기록이라 채점 근거가 아니다(#130). 응답 요약을 남기지 않는 방식(A)은 빈 목록이다.
+
 `status`는 다음 다섯 값 중 하나다. 값은 `netrunner/contracts.py`의 `Status`에 모여 있으며, 기록의 값이므로 바꾸면 기존 기록과 어긋난다.
 
 | status | 뜻 | 실험망 사용 | 채점 | Breaker 피드백 |
@@ -199,9 +204,9 @@ Diagnoser는 검사를 **심판이 라운드마다 만들어 넘기는 도구 �
 
 `proposal_failed` 기록의 값은 다음과 같다.
 
-- `scenario_id`, `answer`, `brief`, `diagnosis`, `reset_verified`, `score`는 `null`이다.
+- `scenario_id`, `answer`, `brief`, `diagnosis`, `reset_verified`, `score`, `normal_check`는 `null`이다.
 - `origin`은 `breaker`, `model`과 `method`는 `null`이다. 진단이 없었기 때문이다.
-- `lab_log`, `probes`, `rejected_calls`는 빈 목록이다.
+- `lab_log`, `probes`, `rejected_calls`, `llm_turns`는 빈 목록이다.
 - `invalid_reason`은 고정 문장이다. Breaker의 응답 원문이나 API 오류 내용은 기록하지 않는다.
 
 지표(`report`)는 `rejected`와 `proposal_failed`를 뺀다. `invalid` 중 증상 재현이 확인된 뒤 진단 단계에서 무효가 된 라운드(형식 오류, 실행 오류, 시간 초과)는 `진단 실패`로 따로 세고, 그 라운드의 관측 가능한 장애를 정확도 분모에 넣는다(못 맞힌 것으로 센다). 설계안 9.3절의 정확도가 심은 장애마다 맞힌 비율이기 때문이다. 주입·재현 실패처럼 실험망 쪽에서 무효가 된 라운드는 진단기 책임이 아니므로 분모에서 뺀다.

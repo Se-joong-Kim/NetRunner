@@ -60,7 +60,7 @@ uv run ruff format
 - `glm_baseline.py`: 방식 B(`GlmBaselineDiagnoser`). 도구 없이 증상과 curl 오류만으로 답한다.
 - `diagnosis_response.py`: GLM 응답에서 JSON 객체 하나를 꺼낸다(코드 블록 등으로 감싼 응답 포함). B와 C 계열이 같이 쓴다.
 - `rule_diagnoser.py`: 방식 A 규칙 기준선(`RuleDiagnoser`, `run --diagnoser rules`). LLM 없이 도구 창구로 정해진 검사를 하고 if-else 규칙으로 장애 목록의 원인만 낸다. 규칙은 장애 정의와 개발용 장애로 정하고, 고정 세트 결과에 맞춰 고치지 않는다. 채점 신호(`faults.py`의 `signals`)를 가져다 쓰지 않는다.
-- `normal_reading.py`: 장애 주입 전 정상값(ping·DNS·HTTP 시간)을 재서 `RoundBrief.normal`로 넘긴다(#119). 다섯 방식이 같은 값을 받는다. 진입점이 실제 실험망에서만 켠다(`Referee(measure_normal=...)`). 출력 해석은 방식 A와 같은 `probe_output.py`를 쓴다.
+- `normal_reading.py`: 장애 주입 전 정상값(ping·DNS·HTTP 시간)을 재서 `RoundBrief.normal`로 넘긴다(#119). 다섯 방식이 같은 항목을 같은 절차로 받지만 값은 라운드마다 따로 잰다. 측정의 검사·거부·오류는 라운드 기록의 `normal_check`(심판 전용)에 남는다. 진입점이 실제 실험망에서만 켠다(`Referee(measure_normal=...)`). 출력 해석은 방식 A와 같은 `probe_output.py`를 쓴다.
 - `toolbox.py`: 심판이 라운드마다 만들어 Diagnoser에 넘기는 도구 창구. 인자·한도를 검사하고 실제 출력을 기록하며, 채점은 이 기록으로만 한다. 실험망 쪽은 `lab.py`의 `ProbeRunner.run_probe` 하나를 구현한다.
 - `faults.py`: 장애 16종의 단일 출처. 정답 라벨, 매개변수 범위, 관측 차단 여부, 근거 지지 판정용 신호를 가진다. 검증, 채점, 보고서가 모두 여기서 읽는다.
 - `validate.py`(제안 검사), `scoring.py`(채점), `report.py`(지표와 HTML): `referee.py`가 조립한다. 정확도 분모에는 증상이 재현된 뒤 진단기가 실패한 라운드(`진단 실패`)를 넣고, 실험망 쪽 무효 라운드는 뺀다(#83, #89).
