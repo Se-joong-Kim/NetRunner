@@ -51,6 +51,7 @@ uv run ruff format
 - `contracts.py`: 모듈 사이에 오가는 모든 데이터 클래스. 각 `from_dict`가 필수 키와 타입을 검사하고 `ContractError`를 낸다.
 - `breaker.py`, `lab.py`, `diagnoser.py`: 담당자가 구현할 경계. 각각 `typing.Protocol`(`Breaker`, `Lab`, `Diagnoser`)과 그 자리를 대신하는 스탠드인(`FixedBreaker`, `MockLab`, `ReplayDiagnoser`)이 같이 있다. 실제 구현이 생기면 `Referee(lab=..., diagnoser=...)`에 같은 형태로 꽂는다.
 - `breaker.py`의 `LLMBreaker`: 모델 호출 함수 `complete(prompt) -> str`을 인자로 받아 시나리오를 제안하고 검사한다. 호출 실패는 `CompletionError`로 올라오며 재시도 횟수에 센다. 진입점(`breaker-propose`, `match`)이 `glm_client.OpencodeComplete`로 `complete`를 만든다.
+- `completion.py`: 모델 호출 실패 예외 `CompletionError` 하나. Breaker, Diagnoser(B·C 계열), `glm_client`가 같이 쓰므로 어느 한쪽 모듈에 두지 않는다.
 - `breaker_prompt.py`: `LLMBreaker`가 쓸 프롬프트 문자열을 만든다. 외부 호출은 하지 않는다.
 - `docker_lab.py`: `Lab`의 실제 구현(Docker Compose 실험망, 단일 장애 16종, 검사 실행 `run_probe`). `__main__.py`의 `LAB_IMPLS`에 등록해 `run --impl`로 고른다.
 - `__main__.py`의 `DIAGNOSER_IMPLS`: `match`와 `run --diagnoser`에 꽂을 진단기. 실제 Diagnoser가 생기면 여기에 한 줄 등록한다. 기본 `none`(`NoDiagnosis`)은 원인을 답하지 않는 자리표시라, Diagnoser 없이도 Breaker 제안의 검증 통과·재현·정상화를 잴 수 있다. 기록의 `model`이 `none`이라 진단 지표와 섞이지 않는다. `run`에 `--diagnoser`를 여러 번 주면 반복 → 시나리오 → 진단기 순서로 섞어 돌린다. 기본값 `replay`는 저장된 진단을 재생하는 모드라 다른 진단기와 섞지 않는다.

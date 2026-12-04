@@ -207,7 +207,7 @@ def test_history_combination_is_not_proposed_again():
 
 
 def test_api_error_is_retried_and_counted():
-    from netrunner.breaker import CompletionError
+    from netrunner.completion import CompletionError
 
     calls = iter([CompletionError("429"), as_text(GOOD)])
 
@@ -223,7 +223,7 @@ def test_api_error_is_retried_and_counted():
 
 
 def test_persistent_api_error_raises_breaker_error():
-    from netrunner.breaker import CompletionError
+    from netrunner.completion import CompletionError
 
     def down(prompt):
         raise CompletionError("연결 실패")

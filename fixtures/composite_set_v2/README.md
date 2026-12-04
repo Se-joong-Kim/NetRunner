@@ -1,6 +1,6 @@
 # 조합 장애 고정 세트 v2 (동결)
 
-[동결된 조합 세트](../composite_set/README.md)의 N1 편중과 누락된 장애를 보완하려는 초안이다([#118](https://github.com/Se-joong-Kim/NetRunner/issues/118)). 기존 세트는 바꾸지 않는다. v2는 2026-12-01에 동결했다(동결 기록은 맨 아래).
+[동결된 조합 세트](../composite_set/README.md)의 N1 편중과 누락된 장애를 보완한 세트다([#118](https://github.com/Se-joong-Kim/NetRunner/issues/118)). 기존 세트는 바꾸지 않는다. v2는 2026-12-01에 동결했다(동결 기록은 맨 아래).
 
 ## 구성과 한계
 

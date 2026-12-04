@@ -7,7 +7,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from .breaker import CompletionError
+from .completion import CompletionError
 from .contracts import BaselineBrief, ContractError, Diagnosis, Finding, RoundBrief
 from .diagnosis_response import decode_response
 from .faults import FAULTS, lookup_fault

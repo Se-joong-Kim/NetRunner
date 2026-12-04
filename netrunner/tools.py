@@ -65,6 +65,11 @@ def _url(v: object, lab: LabInfo) -> bool:
     return lab_url_error(v, lab) is None
 
 
+# ping 에코 데이터의 최대 크기. IP·ICMP 헤더(28바이트)를 더하면 실험망 MTU
+# 1500바이트가 된다. 방식 A의 큰 ping과 GLM의 ping_large가 이 값을 쓴다.
+MAX_PING_SIZE = 1472
+
+
 def _int_between(lo: int, hi: int) -> Callable[[object, LabInfo], bool]:
     # bool은 int의 하위 타입이라 type으로 직접 비교한다.
     return lambda v, lab: type(v) is int and lo <= v <= hi
@@ -78,14 +83,14 @@ _KINDS: dict[str, Callable[[object, LabInfo], bool]] = {
     "host": _host,
     "port": _int_between(1, 65535),
     "count": _int_between(1, 10),
-    "size": _int_between(0, 1472),
+    "size": _int_between(0, MAX_PING_SIZE),
 }
 
 # LLM용 JSON 스키마의 타입과 범위
 _SCHEMA: dict[str, dict] = {
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
     "count": {"type": "integer", "minimum": 1, "maximum": 10},
-    "size": {"type": "integer", "minimum": 0, "maximum": 1472},
+    "size": {"type": "integer", "minimum": 0, "maximum": MAX_PING_SIZE},
 }
 
 # --- 도구 목록. 설명에 장애 원인 이름을 넣지 않는다.
@@ -148,7 +153,12 @@ TOOLS: dict[str, Tool] = {
             (
                 Arg("host", "host", True, "실험망 도메인 또는 실험망 IP"),
                 Arg("count", "count", False, "보낼 횟수(1~10). 생략하면 4"),
-                Arg("size", "size", False, "에코 데이터 크기(0~1472바이트). 생략하면 56"),
+                Arg(
+                    "size",
+                    "size",
+                    False,
+                    f"에코 데이터 크기(0~{MAX_PING_SIZE}바이트). 생략하면 56",
+                ),
             ),
             (r"packet loss",),
         ),

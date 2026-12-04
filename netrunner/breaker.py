@@ -15,6 +15,7 @@ from typing import Protocol
 
 from .breaker_prompt import build_prompt, with_rejection
 from .breaker_strategy import plan, signature
+from .completion import CompletionError
 from .contracts import BreakerFeedback, Scenario
 from .validate import MAX_FAULTS, LabInfo, validate
 
@@ -49,10 +50,6 @@ class FixedBreaker:
 
 class BreakerError(RuntimeError):
     """정해진 횟수 안에 유효한 제안을 만들지 못했다."""
-
-
-class CompletionError(RuntimeError):
-    """complete 함수가 호출에 실패했다(네트워크, API 오류, 응답 잘림 등)."""
 
 
 @dataclass

@@ -15,8 +15,8 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from .breaker import CompletionError
 from .child_env import child_environment
+from .completion import CompletionError
 from .contracts import Limits
 
 DEFAULT_MODEL = "opencode-go/glm-5.3-flash"
