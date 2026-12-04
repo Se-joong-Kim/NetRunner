@@ -41,6 +41,7 @@ from .contracts import Diagnosis, Evidence, Finding, NormalReading, RoundBrief
 from .faults import FAULTS
 from .probe_output import read_curl, read_dig, read_ping
 from .toolbox import Toolbox
+from .tools import MAX_PING_SIZE
 
 # 기본 DNS가 보조 DNS보다 이만큼 느리면 DNS 지연으로 본다(D4 최소 100ms).
 # 접속 요청의 이름 확인 시간도 정상값보다 이만큼 늘었는지로 본다.
@@ -53,7 +54,7 @@ SLOW_PATH_MS = 10
 # 큐잉 지연으로 본다. 고정 지연은 크기와 시점에 상관없이 평균이 같다.
 QUEUE_SHIFT = 0.25
 # 경로 MTU를 볼 큰 ping의 데이터 크기. IP 패킷으로 1500바이트다.
-BIG_PING_SIZE = 1472
+BIG_PING_SIZE = MAX_PING_SIZE
 PING_COUNT = 10
 BIG_PING_COUNT = 3
 MAX_REDIRECTS = 5

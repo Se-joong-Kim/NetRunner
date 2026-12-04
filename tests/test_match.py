@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 
 from netrunner import __main__ as cli
-from netrunner.breaker import CompletionError
+from netrunner.completion import CompletionError
 from netrunner.contracts import Limits, RoundBrief
 from netrunner.lab import MockLab
 from netrunner.report import load_records, summarize_breaker

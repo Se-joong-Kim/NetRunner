@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from netrunner.breaker import BreakerError, CompletionError, LLMBreaker
+from netrunner.breaker import BreakerError, LLMBreaker
 from netrunner.breaker_log import CallJournal
 from netrunner.breaker_strategy import (
     exhausted_faults,
@@ -19,6 +19,7 @@ from netrunner.breaker_strategy import (
     unit_of,
     units,
 )
+from netrunner.completion import CompletionError
 from netrunner.contracts import BreakerFeedback, FaultOutcome, FaultSpec, Scenario
 from netrunner.faults import FAULTS
 from netrunner.validate import LabInfo

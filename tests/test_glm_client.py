@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from netrunner.breaker import CompletionError
+from netrunner.completion import CompletionError
 from netrunner.glm_client import DEFAULT_AGENT, DEFAULT_MODEL, OpencodeComplete, extract_text
 
 ROOT = Path(__file__).resolve().parents[1]

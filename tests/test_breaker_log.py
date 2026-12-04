@@ -6,8 +6,9 @@ import hashlib
 import json
 from pathlib import Path
 
-from netrunner.breaker import CompletionError, LLMBreaker
+from netrunner.breaker import LLMBreaker
 from netrunner.breaker_log import CallJournal
+from netrunner.completion import CompletionError
 from netrunner.validate import LabInfo
 
 ROOT = Path(__file__).resolve().parents[1]

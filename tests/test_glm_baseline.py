@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from netrunner.breaker import CompletionError
+from netrunner.completion import CompletionError
 from netrunner.contracts import (
     BaselineBrief,
     ContractError,

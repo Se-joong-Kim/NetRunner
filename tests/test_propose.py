@@ -10,7 +10,7 @@ import json
 import pytest
 
 from netrunner import __main__ as cli
-from netrunner.breaker import CompletionError
+from netrunner.completion import CompletionError
 
 GOOD = json.dumps(
     {"faults": [{"id": "T2", "params": {"port": 80}}], "complaint": "사이트가 열리지 않는다"},
