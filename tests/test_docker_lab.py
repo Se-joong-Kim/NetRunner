@@ -353,6 +353,72 @@ def test_d4_requires_expected_address_in_timed_answer(
     assert lab.verify_symptom(scenario, co_faults=co_faults).ok is expected
 
 
+def test_d4_dns_timeout_covers_its_own_delay_plus_n1(monkeypatch, tmp_path):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/first_integration/r1_dns_old_ip.scenario.json")
+    )
+    scenario.faults = [FaultSpec("D4", {"delay_ms": 3000})]
+    n1 = FaultSpec("N1", {"delay_ms": 2000, "jitter_ms": 500})
+    pcap = tmp_path / "d4.pcap"
+    pcap.touch()
+    timeouts = []
+    monkeypatch.setattr(lab, "_dns", lambda *a, **kw: {"exit_code": 0, "stdout": "x"})
+    monkeypatch.setattr(lab, "_curl", lambda *a, **kw: {"exit_code": 0, "stdout": "200"})
+    monkeypatch.setattr(lab, "_run", lambda *a, **kw: {"exit_code": 0, "stdout": ""})
+
+    def timed_dns(server, domain, timeout, *args):
+        timeouts.append(timeout)
+        return {"exit_code": 9, "stdout": ";; communications error: timed out"}
+
+    monkeypatch.setattr(lab, "_dns_timed", timed_dns)
+    monkeypatch.setattr(
+        lab, "_capture", lambda *a: ({"exit_code": 0, "packets": 1, "stdout": ""}, str(pcap))
+    )
+    lab.verify_symptom(scenario, co_faults=(n1,))
+    # 한 번의 질의가 D4 지연과 N1 지연·지터를 모두 겪어도 dig가 기다려야 한다.
+    assert timeouts and min(timeouts) * 1000 > 3000 + 2000 + 500
+
+
+@pytest.mark.parametrize(
+    ("rst_line", "expected"),
+    [
+        # B1 확인 때 열린 옛 연결에 서버가 늦게 FIN을 보내고 클라이언트가 RST로 답한 경우
+        ("{client}.53206 > {web}.443: Flags [R], seq 1, win 0, length 0", True),
+        ("{web}.443 > {client}.40000: Flags [R.], seq 0, ack 2, win 0, length 0", False),
+    ],
+)
+def test_t1_ignores_client_resets_and_rejects_server_resets(
+    monkeypatch, tmp_path, rst_line, expected
+):
+    lab = DockerLab()
+    scenario = Scenario.from_dict(
+        read_json(ROOT / "fixtures/first_integration/r2_tcp_refused.scenario.json")
+    )
+    scenario.target_url = "https://shop.lab/"
+    scenario.faults = [FaultSpec("T1", {"port": 443})]
+    web, client = lab.config["web_ip"], "10.21.0.2"
+    pcap = tmp_path / "t1.pcap"
+    pcap.touch()
+    capture = "\n".join(
+        [
+            f"1 01:49:33.1 IP {client}.40000 > {web}.443: Flags [S], seq 9, win 64240, length 0",
+            f"2 01:49:33.9 IP {web}.443 > {client}.53206: Flags [F.], seq 0, ack 1, length 0",
+            "3 01:49:34.0 IP " + rst_line.format(client=client, web=web),
+        ]
+    )
+    monkeypatch.setattr(lab, "_dns", lambda *a, **kw: {"exit_code": 0, "stdout": web})
+    monkeypatch.setattr(
+        lab, "_curl", lambda *a, **kw: {"exit_code": 28, "stdout": "000", "stderr": ""}
+    )
+    monkeypatch.setattr(
+        lab,
+        "_capture",
+        lambda *a: ({"exit_code": 0, "packets": 3, "stdout": capture}, str(pcap)),
+    )
+    assert lab.verify_symptom(scenario).ok is expected
+
+
 @pytest.mark.parametrize(
     ("configured", "transmitted", "loss", "expected"),
     [(30, 100, 1, False), (30, 100, 28, True), (30, 100, 80, False), (1, 900, 0.5, True)],
