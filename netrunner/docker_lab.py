@@ -53,6 +53,21 @@ def _has_https_reset_from(output: str, expected_ip: str) -> bool:
     )
 
 
+def _has_reset_from_port(output: str, port: int) -> bool:
+    """서버 쪽 포트에서 보낸 TCP reset이 있는지 본다.
+
+    클라이언트가 옛 연결에 보낸 reset은 서버의 응답이 아니므로 세지
+    않는다.
+    """
+    for line in output.splitlines():
+        if "Flags [R" not in line or " > " not in line:
+            continue
+        source = line.rsplit("IP ", 1)[-1].split(" > ", 1)[0]
+        if source.endswith(f".{port}"):
+            return True
+    return False
+
+
 def compose_files(windows: bool) -> list[Path]:
     """실험망 compose 파일 목록. Windows에서는 덮어쓰기 파일을 뒤에 붙인다."""
     return [COMPOSE_FILE, WINDOWS_OVERRIDE] if windows else [COMPOSE_FILE]
@@ -763,13 +778,21 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             (item.params.get("delay_ms", 0) for item in co_faults if item.id == "N1"),
             default=0,
         )
+        n1_jitter_ms = max(
+            (item.params.get("jitter_ms", 0) for item in co_faults if item.id == "N1"),
+            default=0,
+        )
+        # 확인 대상이 D4 자신이어도 그 지연을 대기 시간에 넣는다.
         d4_delay_ms = max(
-            (item.params.get("delay_ms", 0) for item in co_faults if item.id == "D4"),
+            (item.params.get("delay_ms", 0) for item in (fault, *co_faults) if item.id == "D4"),
             default=0,
         )
         dns_timeout = 5 if fault.id == "D4" else 2
         if co_faults:
-            dns_timeout = max(dns_timeout, math.ceil((n1_delay_ms + d4_delay_ms) / 1000) + 3)
+            dns_timeout = max(
+                dns_timeout,
+                math.ceil((n1_delay_ms + n1_jitter_ms + d4_delay_ms) / 1000) + 3,
+            )
         dns_tries = 10 if "N2" in co_ids else 3
         curl_timeout = max(
             5,
@@ -1306,7 +1329,11 @@ tc qdisc add dev "$dev" root handle 30: tbf rate "${2}kbit" \
             capture, path = self._capture(scenario.target_url)
         observations.update(capture=capture, pcap=path)
         if fault.id == "T1":
-            ok = ok and "Flags [S]" in capture["stdout"] and "Flags [R" not in capture["stdout"]
+            ok = (
+                ok
+                and "Flags [S]" in capture["stdout"]
+                and not _has_reset_from_port(capture["stdout"], target_port)
+            )
         elif fault.id == "T2":
             ok = ok and "Flags [R" in capture["stdout"]
         elif fault.id == "B1":
